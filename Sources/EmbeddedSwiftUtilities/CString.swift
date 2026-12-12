@@ -375,7 +375,6 @@ public func parseInt(_ string: String) -> Int? {
   let utf8 = Array(string.utf8)
   if utf8.isEmpty { return nil }
 
-  var result = 0
   var i = 0
   var isNegative = false
 
@@ -387,18 +386,27 @@ public func parseInt(_ string: String) -> Int? {
 
   if i >= utf8.count { return nil }
 
+  var acc = 0
   while i < utf8.count {
     let byte = utf8[i]
     // Check if it's a digit (0-9 = 48-57)
-    if byte >= 48 && byte <= 57 {
-      result = result * 10 + Int(byte - 48)
+    guard byte >= 48 && byte <= 57 else { return nil }
+    let digit = Int(byte - 48)
+    let mul = acc.multipliedReportingOverflow(by: 10)
+    guard !mul.overflow else { return nil }
+    if isNegative {
+      let sub = mul.partialValue.subtractingReportingOverflow(digit)
+      guard !sub.overflow else { return nil }
+      acc = sub.partialValue
     } else {
-      return nil  // Invalid character
+      let add = mul.partialValue.addingReportingOverflow(digit)
+      guard !add.overflow else { return nil }
+      acc = add.partialValue
     }
     i += 1
   }
 
-  return isNegative ? -result : result
+  return acc
 }
 
 /// Convert String to Double without using stdlib strtod (which is unavailable/unstable in Embedded Swift)
@@ -454,22 +462,21 @@ public func intToString(_ value: Int) -> String {
 /// Convert Int64 to String without Unicode normalization
 public func int64ToString(_ value: Int64, radix: Int = 10, uppercase: Bool = false) -> String {
   if value == 0 { return "0" }
+  let safeRadix = (radix >= 2 && radix <= 36) ? UInt64(radix) : 10
 
   let isNegative = value < 0
-  var num = isNegative ? -value : value
+  var num = value.magnitude
   var digits: [UInt8] = []
 
-  let radix64 = Int64(radix)
-
   while num > 0 {
-    let digit = Int(num % radix64)
+    let digit = Int(num % safeRadix)
     if digit < 10 {
       digits.append(UInt8(48 + digit))  // ASCII '0' is 48
     } else {
       let base: UInt8 = uppercase ? 65 : 97  // 'A' : 'a'
       digits.append(base + UInt8(digit - 10))
     }
-    num /= radix64
+    num /= safeRadix
   }
 
   if isNegative {
@@ -478,6 +485,7 @@ public func int64ToString(_ value: Int64, radix: Int = 10, uppercase: Bool = fal
 
   // Reverse the digits
   var result: [UInt8] = []
+  result.reserveCapacity(digits.count)
   for i in stride(from: digits.count - 1, through: 0, by: -1) {
     result.append(digits[i])
   }
@@ -488,24 +496,30 @@ public func int64ToString(_ value: Int64, radix: Int = 10, uppercase: Bool = fal
 /// Convert Double to String with high precision (10 places) and trailing zero removal.
 /// This prevents microscopic binary noise (e.g. 12.34999...) while preserving user precision.
 public func doubleToString(_ value: Double) -> String {
-  if value != value { return "0" }
+  guard value.isFinite else { return "0" }
+  if value == 0 { return "0" }
 
   let isNeg = value < 0
-  var val = isNeg ? -value : value
+  let absVal = isNeg ? -value : value
+  // Int64 max is ~9.22e18; clamp cleanly to avoid undefined Int64 traps on huge values.
+  if absVal >= 9_000_000_000_000_000_000.0 {
+    return isNeg ? "-9000000000000000000" : "9000000000000000000"
+  }
 
-  // Round to 10 decimal places to prune binary noise
-  let multiplier = 10000000000.0
-  // Manual round for positive val: floor(val * multiplier + 0.5)
-  val = Double(Int64(val * multiplier + 0.5)) / multiplier
-
-  let integerPart = Int64(val)
-  let fractionalPart = Int64((val - Double(integerPart)) * multiplier + 0.5)
+  let scale: Double = 10_000_000_000.0  // 1e10
+  var intPart = Int64(absVal)
+  var fracPart = Int64((absVal - Double(intPart)) * scale + 0.5)
+  if fracPart >= 10_000_000_000 {
+    intPart += 1
+    fracPart -= 10_000_000_000
+  }
+  if intPart == 0 && fracPart == 0 { return "0" }
 
   var res = isNeg ? "-" : ""
-  res = "\(res)\(int64ToString(integerPart))"
+  res = "\(res)\(int64ToString(intPart))"
 
-  if fractionalPart > 0 {
-    var fracStr = int64ToString(fractionalPart)
+  if fracPart > 0 {
+    var fracStr = int64ToString(fracPart)
 
     // Pad with leading zeros up to 10 places
     while fracStr.utf8.count < 10 {

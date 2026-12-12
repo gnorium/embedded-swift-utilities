@@ -1,16 +1,23 @@
 /// Embedded-safe number formatting (no ICU tables).
 
-/// Convert Int to String with thousands separators using EmbeddedSwiftUtilities interpo.
+/// Convert Int to String with thousands separators without Unicode normalization.
 public func formatNumberWithCommas(_ n: Int) -> String {
   if n == 0 { return "0" }
-  var r = ""
-  var m = n
-  var c = 0
+  let isNegative = n < 0
+  var m = n.magnitude
+  var rev: [UInt8] = []
+  var count = 0
   while m > 0 {
-    if c > 0 && c % 3 == 0 { r = "," + r }
-    r = "\(m % 10)" + r
+    if count > 0 && count % 3 == 0 { rev.append(44) }  // ','
+    rev.append(48 + UInt8(m % 10))
     m /= 10
-    c += 1
+    count += 1
   }
-  return r
+  if isNegative { rev.append(45) }  // '-'
+  var out: [UInt8] = []
+  out.reserveCapacity(rev.count)
+  for i in stride(from: rev.count - 1, through: 0, by: -1) {
+    out.append(rev[i])
+  }
+  return String(decoding: out, as: UTF8.self)
 }

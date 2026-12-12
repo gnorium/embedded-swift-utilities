@@ -42,3 +42,35 @@ public func jsonEscapeString(_ str: String) -> String {
   }
   return String(decoding: result, as: UTF8.self)
 }
+
+/// Makes already-formatted JSON safe to embed verbatim inside an HTML `<script>`
+/// element by escaping `<`, `>`, `&`, and U+2028/U+2029 as `\uXXXX` sequences.
+/// Leaves ordinary JSON responses (such as TEI XML strings) untouched.
+public func scriptSafeJSON(_ json: String) -> String {
+  let bytes = Array(json.utf8)
+  var result: [UInt8] = []
+  result.reserveCapacity(bytes.count)
+  var i = 0
+  while i < bytes.count {
+    let byte = bytes[i]
+    switch byte {
+    case 0x3C:  // '<' -> \u003c
+      result.append(contentsOf: [0x5C, 0x75, 0x30, 0x30, 0x33, 0x63])
+      i += 1
+    case 0x3E:  // '>' -> \u003e
+      result.append(contentsOf: [0x5C, 0x75, 0x30, 0x30, 0x33, 0x65])
+      i += 1
+    case 0x26:  // '&' -> \u0026
+      result.append(contentsOf: [0x5C, 0x75, 0x30, 0x30, 0x32, 0x36])
+      i += 1
+    case 0xE2 where i + 2 < bytes.count && bytes[i + 1] == 0x80 && (bytes[i + 2] == 0xA8 || bytes[i + 2] == 0xA9):
+      // U+2028 (LS) -> \u2028, U+2029 (PS) -> \u2029
+      result.append(contentsOf: [0x5C, 0x75, 0x32, 0x30, 0x32, bytes[i + 2] == 0xA8 ? 0x38 : 0x39])
+      i += 3
+    default:
+      result.append(byte)
+      i += 1
+    }
+  }
+  return String(decoding: result, as: UTF8.self)
+}

@@ -57,14 +57,15 @@ public func extractJSONString(_ json: String, key: String) -> String? {
     endIndex += 1
   }
 
-  guard endIndex > startIndex && endIndex < jsonBytes.count else { return nil }
+  guard endIndex >= startIndex && endIndex < jsonBytes.count else { return nil }
 
   let valueBytes = Array(jsonBytes[startIndex..<endIndex])
   let raw = String(decoding: valueBytes, as: UTF8.self)
   return decodeJSONEscapes(raw)
 }
 
-/// Decode JSON string-body escapes (`\n`, `\"`, `\\`, `\uXXXX`, …) into real characters.
+/// Decode JSON string-body escapes (`\n`, `\"`, `\\`, `\uXXXX`, …) into real characters
+/// in a single pass so escaped backslashes before `uXXXX` (`\\u0041`) stay literal `\u0041`.
 /// Byte-level—Embedded Swift has no `Unicode.Scalar`.
 public func decodeJSONEscapes(_ raw: String) -> String {
   let bytes = Array(raw.utf8)
@@ -90,7 +91,51 @@ public func decodeJSONEscapes(_ raw: String) -> String {
     case 47: result.append(47)  // \/
     case 98: result.append(8)  // \b
     case 102: result.append(12)  // \f
-    case 117:  // \uXXXX—keep for decodeUnicodeEscapes
+    case 117:  // \uXXXX (and surrogate pairs) decoded directly in this single pass
+      if i + 5 < bytes.count {
+        let h3 = hexVal(bytes[i + 2])
+        let h2 = hexVal(bytes[i + 3])
+        let h1 = hexVal(bytes[i + 4])
+        let h0 = hexVal(bytes[i + 5])
+        if h3 >= 0 && h2 >= 0 && h1 >= 0 && h0 >= 0 {
+          var codepoint = UInt32(h3) << 12 | UInt32(h2) << 8 | UInt32(h1) << 4 | UInt32(h0)
+          var consumedExtra = 0
+          if codepoint >= 0xD800 && codepoint <= 0xDBFF && i + 11 < bytes.count
+            && bytes[i + 6] == 92 && bytes[i + 7] == 117
+          {
+            let l3 = hexVal(bytes[i + 8])
+            let l2 = hexVal(bytes[i + 9])
+            let l1 = hexVal(bytes[i + 10])
+            let l0 = hexVal(bytes[i + 11])
+            if l3 >= 0 && l2 >= 0 && l1 >= 0 && l0 >= 0 {
+              let low = UInt32(l3) << 12 | UInt32(l2) << 8 | UInt32(l1) << 4 | UInt32(l0)
+              if low >= 0xDC00 && low <= 0xDFFF {
+                codepoint = 0x10000 + (codepoint - 0xD800) * 0x400 + (low - 0xDC00)
+                consumedExtra = 6
+              }
+            }
+          }
+          if !(codepoint >= 0xD800 && codepoint <= 0xDFFF) {
+            if codepoint <= 0x7F {
+              result.append(UInt8(codepoint))
+            } else if codepoint <= 0x7FF {
+              result.append(UInt8(0xC0 | (codepoint >> 6)))
+              result.append(UInt8(0x80 | (codepoint & 0x3F)))
+            } else if codepoint <= 0xFFFF {
+              result.append(UInt8(0xE0 | (codepoint >> 12)))
+              result.append(UInt8(0x80 | ((codepoint >> 6) & 0x3F)))
+              result.append(UInt8(0x80 | (codepoint & 0x3F)))
+            } else if codepoint <= 0x10FFFF {
+              result.append(UInt8(0xF0 | (codepoint >> 18)))
+              result.append(UInt8(0x80 | ((codepoint >> 12) & 0x3F)))
+              result.append(UInt8(0x80 | ((codepoint >> 6) & 0x3F)))
+              result.append(UInt8(0x80 | (codepoint & 0x3F)))
+            }
+            i += 6 + consumedExtra
+            continue
+          }
+        }
+      }
       result.append(92)
       result.append(117)
       i += 2
@@ -100,15 +145,17 @@ public func decodeJSONEscapes(_ raw: String) -> String {
     }
     i += 2
   }
-  return decodeUnicodeEscapes(String(decoding: result, as: UTF8.self))
+  return String(decoding: result, as: UTF8.self)
 }
 
 /// Extract a numeric integer value for a given key from a JSON string (e.g. "width":123)
 public func extractJSONInt(_ json: String, key: String) -> Int? {
   let utf8 = Array(json.utf8)
-  let pattern = Array("\"\(key)\":".utf8)
+  let pattern = Array("\"\(key)\"".utf8)
   let patternCount = pattern.count
   guard utf8.count >= patternCount else { return nil }
+
+  func isSpace(_ b: UInt8) -> Bool { b == 32 || b == 9 || b == 10 || b == 13 }
 
   for i in 0...(utf8.count - patternCount) {
     var match = true
@@ -118,21 +165,34 @@ public func extractJSONInt(_ json: String, key: String) -> Int? {
     if !match { continue }
 
     var valStart = i + patternCount
-    // Skip whitespace
-    while valStart < utf8.count, utf8[valStart] == 32 { valStart += 1 }
+    while valStart < utf8.count, isSpace(utf8[valStart]) { valStart += 1 }
+    guard valStart < utf8.count, utf8[valStart] == 58 else { continue }  // ':'
+    valStart += 1
+    while valStart < utf8.count, isSpace(utf8[valStart]) { valStart += 1 }
     guard valStart < utf8.count else { return nil }
-    // Parse integer (optionally negative)
+    // Parse integer (optionally negative) with overflow protection.
     var isNeg = false
     if utf8[valStart] == 45 { isNeg = true; valStart += 1 }
     guard valStart < utf8.count else { return nil }
-    var result = 0
+    var acc = 0
     var pos = valStart
     while pos < utf8.count, utf8[pos] >= 48, utf8[pos] <= 57 {
-      result = result * 10 + Int(utf8[pos] - 48)
+      let digit = Int(utf8[pos] - 48)
+      let mul = acc.multipliedReportingOverflow(by: 10)
+      guard !mul.overflow else { return nil }
+      if isNeg {
+        let sub = mul.partialValue.subtractingReportingOverflow(digit)
+        guard !sub.overflow else { return nil }
+        acc = sub.partialValue
+      } else {
+        let add = mul.partialValue.addingReportingOverflow(digit)
+        guard !add.overflow else { return nil }
+        acc = add.partialValue
+      }
       pos += 1
     }
     guard pos > valStart else { return nil }
-    return isNeg ? -result : result
+    return acc
   }
   return nil
 }
