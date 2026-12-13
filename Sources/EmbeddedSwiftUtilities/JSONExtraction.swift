@@ -234,7 +234,11 @@ private func jsonValueEnd(_ bytes: [UInt8], _ start: Int) -> Int {
   var depth = 0
   while i < bytes.count {
     let byte = bytes[i]
-    if byte == 34, let end = jsonStringEnd(bytes, i) { i = end + 1; continue }
+    if byte == 34 {
+      guard let end = jsonStringEnd(bytes, i) else { i = bytes.count; break }
+      i = end + 1
+      continue
+    }
     if byte == 91 || byte == 123 { depth += 1 }  // '[' '{'
     if byte == 93 || byte == 125 {  // ']' '}'
       if depth == 0 { break }

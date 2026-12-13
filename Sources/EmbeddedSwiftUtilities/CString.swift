@@ -417,7 +417,8 @@ public func parseInt(_ string: String) -> Int? {
   return acc
 }
 
-/// Convert String to Double without using stdlib strtod (which is unavailable/unstable in Embedded Swift)
+/// Convert String to Double without using stdlib strtod (which is unavailable/unstable in Embedded Swift).
+/// Supports optional sign, decimal point, and scientific notation (`e`/`E` exponent).
 public func parseDouble(_ str: String) -> Double? {
   var isNegative = false
   var hasSeenDecimal = false
@@ -425,10 +426,10 @@ public func parseDouble(_ str: String) -> Double? {
   var fractionalPart = 0.0
   var divisor = 10.0
   var hasDigits = false
-  
+
   let bytes = Array(str.utf8)
   if bytes.isEmpty { return nil }
-  
+
   var i = 0
   if bytes[0] == 45 { // '-'
     isNegative = true
@@ -436,7 +437,8 @@ public func parseDouble(_ str: String) -> Double? {
   } else if bytes[0] == 43 { // '+'
     i += 1
   }
-  
+
+  var exponent: Int = 0
   while i < bytes.count {
     let byte = bytes[i]
     if byte == 46 { // '.'
@@ -451,14 +453,57 @@ public func parseDouble(_ str: String) -> Double? {
       } else {
         integerPart = integerPart * 10.0 + digit
       }
+    } else if byte == 101 || byte == 69 { // 'e' or 'E'
+      guard hasDigits else { return nil }
+      i += 1
+      var expNegative = false
+      if i < bytes.count && (bytes[i] == 45 || bytes[i] == 43) {
+        expNegative = bytes[i] == 45
+        i += 1
+      }
+      var hasExpDigits = false
+      var expMagnitude = 0
+      while i < bytes.count {
+        let eb = bytes[i]
+        guard eb >= 48 && eb <= 57 else { return nil }
+        hasExpDigits = true
+        if expMagnitude < 10_000 {
+          expMagnitude = expMagnitude * 10 + Int(eb - 48)
+        }
+        i += 1
+      }
+      guard hasExpDigits else { return nil }
+      exponent = expNegative ? -expMagnitude : expMagnitude
+      break
     } else {
       return nil
     }
     i += 1
   }
-  
+
   guard hasDigits else { return nil }
-  let value = integerPart + fractionalPart
+  var value = integerPart + fractionalPart
+  if exponent != 0 && value != 0.0 {
+    var absExp = exponent < 0 ? -exponent : exponent
+    if absExp > 325 {
+      if exponent > 0 { return nil }
+      value = 0.0
+    } else {
+      var scale = 1.0
+      var base = 10.0
+      // Scale in two steps if absExp > 308 so intermediate 10^absExp never overflows before dividing.
+      if exponent < 0 && absExp > 308 {
+        value /= 1e308
+        absExp -= 308
+      }
+      while absExp > 0 {
+        if (absExp & 1) != 0 { scale *= base }
+        absExp >>= 1
+        if absExp > 0 { base *= base }
+      }
+      value = exponent > 0 ? (value * scale) : (value / scale)
+    }
+  }
   guard value.isFinite else { return nil }
   return isNegative ? -value : value
 }
@@ -735,6 +780,14 @@ public func decodeUnicodeEscapes(_ text: String) -> String {
   var hasEscapes = false
 
   while i < bytes.count {
+    // Preserve escaped backslash pairs (`\\`) verbatim so `\\uXXXX` is never
+    // misinterpreted as `\` + `\uXXXX`.
+    if bytes[i] == 92 && i + 1 < bytes.count && bytes[i + 1] == 92 {
+      result.append(92)
+      result.append(92)
+      i += 2
+      continue
+    }
     // Check for \uXXXX pattern (backslash = 92, u = 117)
     if bytes[i] == 92 && i + 5 < bytes.count && bytes[i + 1] == 117 {
       let h3 = hexVal(bytes[i + 2])
