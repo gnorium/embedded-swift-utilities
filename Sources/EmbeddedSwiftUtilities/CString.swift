@@ -167,9 +167,17 @@ public func stringSubstring(_ string: String, from start: Int, to end: Int) -> S
   return String(decoding: slice, as: UTF8.self)
 }
 
-/// First `count` bytes of a string, or the whole string when it is shorter.
+/// First at most `count` UTF-8 bytes of a string without splitting a multi-byte scalar.
 public func stringPrefix(_ string: String, _ count: Int) -> String {
-  stringSubstring(string, from: 0, to: min(count, string.utf8.count))
+  guard count > 0 else { return "" }
+  let utf8 = Array(string.utf8)
+  if count >= utf8.count { return string }
+  var end = count
+  // Back off past any UTF-8 continuation bytes (`10xxxxxx`) to a valid scalar start.
+  while end > 0 && (utf8[end] & 0xC0) == 0x80 {
+    end -= 1
+  }
+  return String(decoding: utf8[0..<end], as: UTF8.self)
 }
 
 public func stringContainsCaseInsensitive(_ haystack: String, _ needle: String) -> Bool {
@@ -451,6 +459,7 @@ public func parseDouble(_ str: String) -> Double? {
   
   guard hasDigits else { return nil }
   let value = integerPart + fractionalPart
+  guard value.isFinite else { return nil }
   return isNegative ? -value : value
 }
 
