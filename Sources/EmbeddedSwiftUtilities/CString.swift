@@ -549,6 +549,71 @@ public func doubleToString(_ value: Double) -> String {
   return res
 }
 
+/// Format a Double as RFC 8259 JSON: non-finite values serialize as `null`,
+/// ordinary values use decimal form without binary noise, and very large
+/// (`|x| >= 1e15`) or tiny non-zero (`|x| < 1e-6`) finite values use scientific
+/// notation so they are neither clamped nor underflowed to `0`.
+public func jsonDoubleToString(_ value: Double) -> String {
+  guard value.isFinite else { return "null" }
+  if value == 0 { return "0" }
+
+  let isNeg = value < 0
+  var absVal = isNeg ? -value : value
+  if absVal < 1_000_000_000_000_000.0 && absVal >= 0.000001 {
+    return doubleToString(value)
+  }
+
+  // Normalize absVal into [1.0, 10.0) using base-10 exponent scaling.
+  var exp = 0
+  while absVal >= 1e32 {
+    absVal /= 1e32
+    exp += 32
+  }
+  while absVal >= 1e8 {
+    absVal /= 1e8
+    exp += 8
+  }
+  while absVal >= 10.0 {
+    absVal /= 10.0
+    exp += 1
+  }
+  while absVal < 1e-32 {
+    absVal *= 1e32
+    exp -= 32
+  }
+  while absVal < 1e-8 {
+    absVal *= 1e8
+    exp -= 8
+  }
+  while absVal < 1.0 {
+    absVal *= 10.0
+    exp -= 1
+  }
+
+  let scale: Double = 10_000_000_000.0  // 10 fractional digits
+  var scaled = Int64(absVal * scale + 0.5)
+  if scaled >= 100_000_000_000 {
+    scaled /= 10
+    exp += 1
+  }
+  let lead = scaled / 10_000_000_000
+  let frac = scaled % 10_000_000_000
+  var res = isNeg ? "-" : ""
+  res = "\(res)\(int64ToString(lead))"
+  if frac > 0 {
+    var fracStr = int64ToString(frac)
+    while fracStr.utf8.count < 10 { fracStr = "0\(fracStr)" }
+    var fracBytes = Array(fracStr.utf8)
+    while !fracBytes.isEmpty && fracBytes.last == 48 { _ = fracBytes.popLast() }
+    if !fracBytes.isEmpty {
+      res = "\(res).\(String(decoding: fracBytes, as: UTF8.self))"
+    }
+  }
+  let expSign = exp >= 0 ? "+" : "-"
+  let absExp = exp >= 0 ? exp : -exp
+  return "\(res)e\(expSign)\(intToString(absExp))"
+}
+
 public func stringIsAlphanumeric(_ string: String) -> Bool {
   let bytes = Array(string.utf8)
   if bytes.count != 1 { return false }
