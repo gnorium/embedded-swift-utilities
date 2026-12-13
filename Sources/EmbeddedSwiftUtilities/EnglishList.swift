@@ -3,11 +3,13 @@
 public enum EnglishList {
   /// The items joined: "A, B, and C".
   public static func joined(_ items: [String]) -> String {
-    var out = ""
+    var parts: [String] = []
     for (index, item) in items.enumerated() {
-      out += separator(before: index, of: items.count) + item
+      let sep = separator(before: index, of: items.count)
+      if !stringIsEmpty(sep) { parts.append(sep) }
+      parts.append(item)
     }
-    return out
+    return stringJoin(parts, separator: "")
   }
 
   /// What goes before the item at `index` in a list of `count`: nothing
