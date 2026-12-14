@@ -198,7 +198,7 @@ public func jsonArrayElements(_ json: String) -> [String] {
 /// when `raw` is not a string literal.
 public func jsonStringLiteral(_ raw: String) -> String? {
   let bytes = Array(raw.utf8)
-  guard bytes.count >= 2, bytes[0] == 34, bytes[bytes.count - 1] == 34 else { return nil }
+  guard bytes.count >= 2, bytes[0] == 34, jsonStringEnd(bytes, 0) == bytes.count - 1 else { return nil }
   return decodeJSONEscapes(String(decoding: Array(bytes[1..<(bytes.count - 1)]), as: UTF8.self))
 }
 

@@ -484,24 +484,26 @@ public func parseDouble(_ str: String) -> Double? {
   guard hasDigits else { return nil }
   var value = integerPart + fractionalPart
   if exponent != 0 && value != 0.0 {
-    var absExp = exponent < 0 ? -exponent : exponent
-    if absExp > 325 {
+    var remaining = exponent < 0 ? -exponent : exponent
+    if remaining > 1000 {
       if exponent > 0 { return nil }
       value = 0.0
     } else {
-      var scale = 1.0
-      var base = 10.0
-      // Scale in two steps if absExp > 308 so intermediate 10^absExp never overflows before dividing.
-      if exponent < 0 && absExp > 308 {
-        value /= 1e308
-        absExp -= 308
+      // Apply powers of 10 in chunks <= 300 so neither intermediate `scale`
+      // overflows nor large-mantissa / small-exponent values flush prematurely.
+      while remaining > 0 && value != 0.0 {
+        var step = remaining > 300 ? 300 : remaining
+        remaining -= step
+        var scale = 1.0
+        var base = 10.0
+        while step > 0 {
+          if (step & 1) != 0 { scale *= base }
+          step >>= 1
+          if step > 0 { base *= base }
+        }
+        value = exponent > 0 ? (value * scale) : (value / scale)
+        if !value.isFinite { return nil }
       }
-      while absExp > 0 {
-        if (absExp & 1) != 0 { scale *= base }
-        absExp >>= 1
-        if absExp > 0 { base *= base }
-      }
-      value = exponent > 0 ? (value * scale) : (value / scale)
     }
   }
   guard value.isFinite else { return nil }
