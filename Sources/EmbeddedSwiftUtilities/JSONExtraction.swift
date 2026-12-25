@@ -26,15 +26,18 @@ public enum JSONExtractionLimits {
 
 /// Extract a top-level string value for a given key from a strictly valid RFC 8259 JSON object.
 /// Uses structural top-level member parsing so nested keys, string contents, or malformed JSON
-/// cannot hijack or fabricate the match.
+/// cannot hijack or fabricate the match, without allocating `String` copies for non-matching values.
 public func extractJSONString(_ json: String, key: String) -> String? {
-  guard case .success(let members) = parseJSONObjectMembers(json) else { return nil }
-  for (memberKey, rawValue) in members {
-    if stringEquals(memberKey, key) {
-      return jsonStringLiteral(rawValue)
-    }
+  let bytes = Array(json.utf8)
+  guard case .success(let range?) = extractTopLevelMemberRange(
+    bytes, key: key, maxDepth: JSONExtractionLimits.defaultMaxDepth, maxBytes: JSONExtractionLimits.defaultMaxBytes)
+  else { return nil }
+  let (start, end) = range
+  guard end - start >= 2, bytes[start] == 34, bytes[end - 1] == 34 else { return nil }
+  switch decodeStrictJSONStringSlice(bytes, start: start + 1, end: end - 1) {
+  case .success(let decoded): return decoded
+  case .failure: return nil
   }
-  return nil
 }
 
 /// Strictly decode RFC 8259 JSON string-body escapes (`\n`, `\"`, `\\`, `\uXXXX`, surrogate pairs)
@@ -99,33 +102,30 @@ public func decodeJSONEscapes(_ raw: String) -> String {
 
 /// Extract a top-level integer value for a given key from a strictly valid RFC 8259 JSON object
 /// (e.g. `"width":123`). Rejects nested keys, non-integer literals (`0.95`, `1e3`), leading zeros
-/// (`01`), overflows, and malformed JSON.
+/// (`01`), overflows, and malformed JSON without allocating `String` copies for skipped members.
 public func extractJSONInt(_ json: String, key: String) -> Int? {
-  guard case .success(let members) = parseJSONObjectMembers(json) else { return nil }
-  for (memberKey, rawValue) in members {
-    if stringEquals(memberKey, key) {
-      return parseStrictJSONInt(rawValue)
-    }
-  }
-  return nil
+  let bytes = Array(json.utf8)
+  guard case .success(let range?) = extractTopLevelMemberRange(
+    bytes, key: key, maxDepth: JSONExtractionLimits.defaultMaxDepth, maxBytes: JSONExtractionLimits.defaultMaxBytes)
+  else { return nil }
+  return parseStrictJSONIntSlice(bytes, start: range.0, end: range.1)
 }
 
-private func parseStrictJSONInt(_ raw: String) -> Int? {
-  let utf8 = Array(raw.utf8)
-  guard !utf8.isEmpty else { return nil }
-  var pos = 0
+private func parseStrictJSONIntSlice(_ utf8: [UInt8], start: Int, end: Int) -> Int? {
+  guard start < end else { return nil }
+  var pos = start
   var isNeg = false
   if utf8[pos] == 45 {  // '-'
     isNeg = true
     pos += 1
   }
-  guard pos < utf8.count else { return nil }
+  guard pos < end else { return nil }
   // RFC 8259 §6: leading zeros are forbidden ('01', '00', '-01').
-  if utf8[pos] == 48 && pos + 1 < utf8.count {
+  if utf8[pos] == 48 && pos + 1 < end {
     return nil
   }
   var acc = 0
-  while pos < utf8.count {
+  while pos < end {
     let b = utf8[pos]
     guard b >= 48 && b <= 57 else { return nil }
     let digit = Int(b - 48)
@@ -143,6 +143,116 @@ private func parseStrictJSONInt(_ raw: String) -> Int? {
     pos += 1
   }
   return acc
+}
+
+/// Strictly scans a JSON object and returns the raw byte range `(start, end)` of the first
+/// top-level member matching `key`, validating the entire RFC 8259 object without allocating
+/// `String` copies for skipped keys or values.
+private func extractTopLevelMemberRange(
+  _ bytes: [UInt8],
+  key targetKey: String,
+  maxDepth: Int,
+  maxBytes: Int
+) -> Result<(Int, Int)?, JSONExtractionError> {
+  guard bytes.count <= maxBytes else { return .failure(.inputTooLarge) }
+  guard maxDepth >= 1 else { return .failure(.nestingTooDeep) }
+  let targetBytes = Array(targetKey.utf8)
+
+  var i = jsonSkipSpace(bytes, 0)
+  guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
+  guard bytes[i] == 123 else { return .failure(.expectedObject) }  // '{'
+  i += 1
+  i = jsonSkipSpace(bytes, i)
+  guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
+
+  if bytes[i] == 125 {  // '}'
+    i = jsonSkipSpace(bytes, i + 1)
+    guard i == bytes.count else { return .failure(.trailingData) }
+    return .success(nil)
+  }
+
+  var matched: (Int, Int)? = nil
+
+  while true {
+    guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
+    if bytes[i] == 93 { return .failure(.mismatchedClosingDelimiter) }
+    guard bytes[i] == 34 else { return .failure(.invalidLiteral) }  // '"'
+
+    let keyStart = i
+    let keyEnd: Int
+    switch validateJSONString(bytes, from: keyStart) {
+    case .success(let next):
+      keyEnd = next
+      i = next
+    case .failure(let err):
+      return .failure(err)
+    }
+
+    let isMatch: Bool
+    if matched == nil {
+      // Fast path when the key contains no backslash escapes: compare raw UTF-8 bytes directly.
+      var hasEscape = false
+      var k = keyStart + 1
+      let bodyEnd = keyEnd - 1
+      while k < bodyEnd {
+        if bytes[k] == 92 { hasEscape = true; break }
+        k += 1
+      }
+      if !hasEscape {
+        if bodyEnd - (keyStart + 1) == targetBytes.count {
+          var eq = true
+          for offset in 0..<targetBytes.count {
+            if bytes[keyStart + 1 + offset] != targetBytes[offset] { eq = false; break }
+          }
+          isMatch = eq
+        } else {
+          isMatch = false
+        }
+      } else {
+        switch decodeStrictJSONStringSlice(bytes, start: keyStart + 1, end: bodyEnd) {
+        case .success(let decodedKey): isMatch = stringEquals(decodedKey, targetKey)
+        case .failure(let err): return .failure(err)
+        }
+      }
+    } else {
+      isMatch = false
+    }
+
+    i = jsonSkipSpace(bytes, i)
+    guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
+    guard bytes[i] == 58 else { return .failure(.expectedColon) }  // ':'
+    i = jsonSkipSpace(bytes, i + 1)
+    guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
+
+    let valueStart = i
+    let valueEnd: Int
+    switch scanJSONValue(bytes, from: valueStart, initialDepth: 1, maxDepth: maxDepth) {
+    case .success(let end):
+      valueEnd = end
+    case .failure(let err):
+      return .failure(err)
+    }
+
+    if isMatch {
+      matched = (valueStart, valueEnd)
+    }
+
+    i = jsonSkipSpace(bytes, valueEnd)
+    guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
+
+    if bytes[i] == 44 {  // ','
+      i = jsonSkipSpace(bytes, i + 1)
+      continue
+    } else if bytes[i] == 125 {  // '}'
+      i = jsonSkipSpace(bytes, i + 1)
+      guard i == bytes.count else { return .failure(.trailingData) }
+      return .success(matched)
+    } else if bytes[i] == 93 {  // ']'
+      return .failure(.mismatchedClosingDelimiter)
+    } else {
+      return .failure(.expectedCommaOrClosingDelimiter)
+    }
+  }
 }
 
 /// A strictly valid JSON object's top-level fields in the order written: each key with its

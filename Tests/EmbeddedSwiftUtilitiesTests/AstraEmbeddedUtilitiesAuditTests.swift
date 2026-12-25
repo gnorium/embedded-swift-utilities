@@ -288,6 +288,24 @@ final class AstraEmbeddedUtilitiesAuditTests: XCTestCase {
     XCTAssertEqual(parseJSONArrayElements("[1,2,3]", maxBytes: 4), .failure(.inputTooLarge))
   }
 
+  func testFastPathMemberExtractionEscapedKeysAndLargePayload() {
+    // Escaped key matching, duplicate key (first match wins), non-matching nested key ignored.
+    let nested = #"{"outer":{"target":"nested"},"t\u0061rget":"decoded","target":"second","count":42}"#
+    XCTAssertEqual(extractJSONString(nested, key: "target"), "decoded")
+    XCTAssertEqual(extractJSONInt(nested, key: "count"), 42)
+    // Malformed trailing member after an earlier matching key must still fail strict validation.
+    XCTAssertNil(extractJSONString(#"{"target":"ok","bad":01}"#, key: "target"))
+    XCTAssertNil(extractJSONInt(#"{"count":7,"bad":undefined}"#, key: "count"))
+
+    // Large ~200 KB JSON object (typical SSE raw-markdown payload) must extract swiftly and accurately.
+    let blob = String(repeating: "abcdefghij", count: 20_000)
+    let largePayload = #"{"id":"01A2","raw":"\#(blob)","instance":3,"tail":"done"}"#
+    XCTAssertEqual(extractJSONString(largePayload, key: "id"), "01A2")
+    XCTAssertEqual(extractJSONInt(largePayload, key: "instance"), 3)
+    XCTAssertEqual(extractJSONString(largePayload, key: "tail"), "done")
+    XCTAssertEqual(extractJSONString(largePayload, key: "raw")?.count, 200_000)
+  }
+
   // MARK: - P2-16: UTF-8 Scalar-Boundary Safe stringSubstring
 
   func testStringSubstringNeverSplitsMultiByteUTF8Scalars() {
