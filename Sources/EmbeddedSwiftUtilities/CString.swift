@@ -153,18 +153,61 @@ public func stringEndsWith(_ string: String, _ suffix: String) -> Bool {
   return true
 }
 
+/// Returns the substring from `byteOffset` to the end of `string`.
+/// If `byteOffset` lands on a UTF-8 continuation byte, retreats to the scalar's leading byte
+/// so a multi-byte character is never split into U+FFFD (`EF BF BD`).
 public func stringSubstring(_ string: String, from byteOffset: Int) -> String {
   let utf8 = Array(string.utf8)
   guard byteOffset >= 0 && byteOffset < utf8.count else { return "" }
-  let slice = utf8[byteOffset...]
-  return String(decoding: slice, as: UTF8.self)
+  var start = byteOffset
+  while start > 0 && (utf8[start] & 0xC0) == 0x80 {
+    start -= 1
+  }
+  return String(decoding: utf8[start...], as: UTF8.self)
 }
 
+/// Returns the substring in `start..<end`.
+/// If either offset lands on a UTF-8 continuation byte, retreats to the enclosing scalar's
+/// leading byte so multi-byte characters are never split into U+FFFD (`EF BF BD`).
 public func stringSubstring(_ string: String, from start: Int, to end: Int) -> String {
   let utf8 = Array(string.utf8)
   guard start >= 0 && end <= utf8.count && start <= end else { return "" }
-  let slice = utf8[start..<end]
-  return String(decoding: slice, as: UTF8.self)
+  var safeStart = start
+  while safeStart > 0 && safeStart < utf8.count && (utf8[safeStart] & 0xC0) == 0x80 {
+    safeStart -= 1
+  }
+  var safeEnd = end
+  while safeEnd > 0 && safeEnd < utf8.count && (utf8[safeEnd] & 0xC0) == 0x80 {
+    safeEnd -= 1
+  }
+  guard safeStart <= safeEnd else { return "" }
+  return String(decoding: utf8[safeStart..<safeEnd], as: UTF8.self)
+}
+
+/// Strict UTF-8 scalar-boundary substring from `byteOffset` to the end of `string`.
+/// Returns `nil` when `byteOffset` is out of bounds or falls inside a multi-byte UTF-8 scalar.
+public func stringSubstringExact(_ string: String, from byteOffset: Int) -> String? {
+  let utf8 = Array(string.utf8)
+  guard byteOffset >= 0 && byteOffset <= utf8.count else { return nil }
+  if byteOffset < utf8.count && (utf8[byteOffset] & 0xC0) == 0x80 {
+    return nil
+  }
+  return String(decoding: utf8[byteOffset...], as: UTF8.self)
+}
+
+/// Strict UTF-8 scalar-boundary substring for `start..<end`.
+/// Returns `nil` when either offset is out of bounds, `start > end`, or either offset
+/// falls inside a multi-byte UTF-8 scalar.
+public func stringSubstringExact(_ string: String, from start: Int, to end: Int) -> String? {
+  let utf8 = Array(string.utf8)
+  guard start >= 0 && end <= utf8.count && start <= end else { return nil }
+  if start < utf8.count && (utf8[start] & 0xC0) == 0x80 {
+    return nil
+  }
+  if end < utf8.count && (utf8[end] & 0xC0) == 0x80 {
+    return nil
+  }
+  return String(decoding: utf8[start..<end], as: UTF8.self)
 }
 
 /// First at most `count` UTF-8 bytes of a string without splitting a multi-byte scalar.
@@ -417,99 +460,6 @@ public func parseInt(_ string: String) -> Int? {
   return acc
 }
 
-/// Convert String to Double without using stdlib strtod (which is unavailable/unstable in Embedded Swift).
-/// Supports optional sign, decimal point, and scientific notation (`e`/`E` exponent).
-public func parseDouble(_ str: String) -> Double? {
-  var isNegative = false
-  var hasSeenDecimal = false
-  var integerPart = 0.0
-  var fractionalPart = 0.0
-  var divisor = 10.0
-  var hasDigits = false
-
-  let bytes = Array(str.utf8)
-  if bytes.isEmpty { return nil }
-
-  var i = 0
-  if bytes[0] == 45 { // '-'
-    isNegative = true
-    i += 1
-  } else if bytes[0] == 43 { // '+'
-    i += 1
-  }
-
-  var exponent: Int = 0
-  while i < bytes.count {
-    let byte = bytes[i]
-    if byte == 46 { // '.'
-      if hasSeenDecimal { return nil }
-      hasSeenDecimal = true
-    } else if byte >= 48 && byte <= 57 { // '0' - '9'
-      hasDigits = true
-      let digit = Double(byte - 48)
-      if hasSeenDecimal {
-        fractionalPart += digit / divisor
-        divisor *= 10.0
-      } else {
-        integerPart = integerPart * 10.0 + digit
-      }
-    } else if byte == 101 || byte == 69 { // 'e' or 'E'
-      guard hasDigits else { return nil }
-      i += 1
-      var expNegative = false
-      if i < bytes.count && (bytes[i] == 45 || bytes[i] == 43) {
-        expNegative = bytes[i] == 45
-        i += 1
-      }
-      var hasExpDigits = false
-      var expMagnitude = 0
-      while i < bytes.count {
-        let eb = bytes[i]
-        guard eb >= 48 && eb <= 57 else { return nil }
-        hasExpDigits = true
-        if expMagnitude < 10_000 {
-          expMagnitude = expMagnitude * 10 + Int(eb - 48)
-        }
-        i += 1
-      }
-      guard hasExpDigits else { return nil }
-      exponent = expNegative ? -expMagnitude : expMagnitude
-      break
-    } else {
-      return nil
-    }
-    i += 1
-  }
-
-  guard hasDigits else { return nil }
-  var value = integerPart + fractionalPart
-  if exponent != 0 && value != 0.0 {
-    var remaining = exponent < 0 ? -exponent : exponent
-    if remaining > 1000 {
-      if exponent > 0 { return nil }
-      value = 0.0
-    } else {
-      // Apply powers of 10 in chunks <= 300 so neither intermediate `scale`
-      // overflows nor large-mantissa / small-exponent values flush prematurely.
-      while remaining > 0 && value != 0.0 {
-        var step = remaining > 300 ? 300 : remaining
-        remaining -= step
-        var scale = 1.0
-        var base = 10.0
-        while step > 0 {
-          if (step & 1) != 0 { scale *= base }
-          step >>= 1
-          if step > 0 { base *= base }
-        }
-        value = exponent > 0 ? (value * scale) : (value / scale)
-        if !value.isFinite { return nil }
-      }
-    }
-  }
-  guard value.isFinite else { return nil }
-  return isNegative ? -value : value
-}
-
 /// Convert Int to String without Unicode normalization
 public func intToString(_ value: Int) -> String {
   return int64ToString(Int64(value))
@@ -549,118 +499,6 @@ public func int64ToString(_ value: Int64, radix: Int = 10, uppercase: Bool = fal
   return String(decoding: result, as: UTF8.self)
 }
 
-/// Convert Double to String with high precision (10 places) and trailing zero removal.
-/// This prevents microscopic binary noise (e.g. 12.34999...) while preserving user precision.
-public func doubleToString(_ value: Double) -> String {
-  guard value.isFinite else { return "0" }
-  if value == 0 { return "0" }
-
-  let isNeg = value < 0
-  let absVal = isNeg ? -value : value
-  // Int64 max is ~9.22e18; clamp cleanly to avoid undefined Int64 traps on huge values.
-  if absVal >= 9_000_000_000_000_000_000.0 {
-    return isNeg ? "-9000000000000000000" : "9000000000000000000"
-  }
-
-  let scale: Double = 10_000_000_000.0  // 1e10
-  var intPart = Int64(absVal)
-  var fracPart = Int64((absVal - Double(intPart)) * scale + 0.5)
-  if fracPart >= 10_000_000_000 {
-    intPart += 1
-    fracPart -= 10_000_000_000
-  }
-  if intPart == 0 && fracPart == 0 { return "0" }
-
-  var res = isNeg ? "-" : ""
-  res = "\(res)\(int64ToString(intPart))"
-
-  if fracPart > 0 {
-    var fracStr = int64ToString(fracPart)
-
-    // Pad with leading zeros up to 10 places
-    while fracStr.utf8.count < 10 {
-      fracStr = "0\(fracStr)"
-    }
-
-    // Convert to array for character removal
-    var fracBytes = Array(fracStr.utf8)
-    while !fracBytes.isEmpty && fracBytes.last == 48 {  // '0'
-      _ = fracBytes.popLast()
-    }
-
-    if !fracBytes.isEmpty {
-      res = "\(res).\(String(decoding: fracBytes, as: UTF8.self))"
-    }
-  }
-
-  return res
-}
-
-/// Format a Double as RFC 8259 JSON: non-finite values serialize as `null`,
-/// ordinary values use decimal form without binary noise, and very large
-/// (`|x| >= 1e15`) or tiny non-zero (`|x| < 1e-6`) finite values use scientific
-/// notation so they are neither clamped nor underflowed to `0`.
-public func jsonDoubleToString(_ value: Double) -> String {
-  guard value.isFinite else { return "null" }
-  if value == 0 { return "0" }
-
-  let isNeg = value < 0
-  var absVal = isNeg ? -value : value
-  if absVal < 1_000_000_000_000_000.0 && absVal >= 0.000001 {
-    return doubleToString(value)
-  }
-
-  // Normalize absVal into [1.0, 10.0) using base-10 exponent scaling.
-  var exp = 0
-  while absVal >= 1e32 {
-    absVal /= 1e32
-    exp += 32
-  }
-  while absVal >= 1e8 {
-    absVal /= 1e8
-    exp += 8
-  }
-  while absVal >= 10.0 {
-    absVal /= 10.0
-    exp += 1
-  }
-  while absVal < 1e-32 {
-    absVal *= 1e32
-    exp -= 32
-  }
-  while absVal < 1e-8 {
-    absVal *= 1e8
-    exp -= 8
-  }
-  while absVal < 1.0 {
-    absVal *= 10.0
-    exp -= 1
-  }
-
-  let scale: Double = 10_000_000_000.0  // 10 fractional digits
-  var scaled = Int64(absVal * scale + 0.5)
-  if scaled >= 100_000_000_000 {
-    scaled /= 10
-    exp += 1
-  }
-  let lead = scaled / 10_000_000_000
-  let frac = scaled % 10_000_000_000
-  var res = isNeg ? "-" : ""
-  res = "\(res)\(int64ToString(lead))"
-  if frac > 0 {
-    var fracStr = int64ToString(frac)
-    while fracStr.utf8.count < 10 { fracStr = "0\(fracStr)" }
-    var fracBytes = Array(fracStr.utf8)
-    while !fracBytes.isEmpty && fracBytes.last == 48 { _ = fracBytes.popLast() }
-    if !fracBytes.isEmpty {
-      res = "\(res).\(String(decoding: fracBytes, as: UTF8.self))"
-    }
-  }
-  let expSign = exp >= 0 ? "+" : "-"
-  let absExp = exp >= 0 ? exp : -exp
-  return "\(res)e\(expSign)\(intToString(absExp))"
-}
-
 public func stringIsAlphanumeric(_ string: String) -> Bool {
   let bytes = Array(string.utf8)
   if bytes.count != 1 { return false }
@@ -689,9 +527,8 @@ public func stringJoin(_ parts: [String], separator: String) -> String {
   return String(decoding: buffer, as: UTF8.self)
 }
 
-/// Encode string to base64 (Fast Foundation on server, WASM-safe pre-reserved on client)
-public func base64Encode(_ string: String) -> String {
-  let input = Array(string.utf8)
+/// Encode raw bytes as standard RFC 4648 Base64 (WASM-safe, no Foundation).
+public func base64EncodeBytes(_ input: [UInt8]) -> String {
   if input.isEmpty { return "" }
   let table: [UInt8] = Array(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
@@ -726,39 +563,146 @@ public func base64Encode(_ string: String) -> String {
   return String(decoding: result, as: UTF8.self)
 }
 
-/// Decode base64 encoded string to original string (WASM-safe, no Unicode normalization)
-public func base64Decode(_ encoded: String) -> String {
+/// Encode string UTF-8 bytes as standard RFC 4648 Base64 (WASM-safe, no Foundation).
+public func base64Encode(_ string: String) -> String {
+  return base64EncodeBytes(Array(string.utf8))
+}
+
+@inline(__always)
+private func base64AlphabetValue(_ byte: UInt8) -> UInt8? {
+  if byte >= 65 && byte <= 90 { return byte - 65 }  // A-Z
+  if byte >= 97 && byte <= 122 { return byte - 97 + 26 }  // a-z
+  if byte >= 48 && byte <= 57 { return byte - 48 + 52 }  // 0-9
+  if byte == 43 { return 62 }  // +
+  if byte == 47 { return 63 }  // /
+  return nil
+}
+
+/// Strictly decode standard RFC 4648 Base64 to raw bytes with canonical padding validation.
+/// Rejects illegal characters, whitespace, non-multiple-of-4 lengths, misplaced padding,
+/// and non-zero canonical padding bits (RFC 4648 §3.5).
+public func base64DecodeBytes(_ encoded: String) -> [UInt8]? {
   let input = Array(encoded.utf8)
-  if input.isEmpty { return "" }
+  if input.isEmpty { return [] }
+  guard input.count % 4 == 0 else { return nil }
+
   var bytes: [UInt8] = []
-  var buffer: UInt32 = 0
-  var bitsCollected = 0
-  for byte in input {
-    // Stop at padding
-    if byte == 61 { break }  // '='
-    // Decode base64 character to 6-bit value
-    let value: UInt8
-    if byte >= 65 && byte <= 90 {  // A-Z
-      value = byte - 65
-    } else if byte >= 97 && byte <= 122 {  // a-z
-      value = byte - 97 + 26
-    } else if byte >= 48 && byte <= 57 {  // 0-9
-      value = byte - 48 + 52
-    } else if byte == 43 {  // +
-      value = 62
-    } else if byte == 47 {  // /
-      value = 63
-    } else {
-      continue  // Skip invalid characters
+  bytes.reserveCapacity((input.count / 4) * 3)
+
+  var i = 0
+  while i < input.count {
+    let c0 = input[i]
+    let c1 = input[i + 1]
+    let c2 = input[i + 2]
+    let c3 = input[i + 3]
+    let isLastQuantum = (i + 4 == input.count)
+
+    guard let v0 = base64AlphabetValue(c0), let v1 = base64AlphabetValue(c1) else {
+      return nil
     }
-    buffer = (buffer << 6) | UInt32(value)
-    bitsCollected += 6
-    if bitsCollected >= 8 {
-      bitsCollected -= 8
-      bytes.append(UInt8((buffer >> bitsCollected) & 0xFF))
+
+    if c2 == 61 {  // '='
+      // Double padding is only valid in the final quantum with c3 == '=' and zero trailing bits.
+      guard isLastQuantum && c3 == 61 else { return nil }
+      guard (v1 & 0x0F) == 0 else { return nil }
+      bytes.append((v0 << 2) | (v1 >> 4))
+    } else if c3 == 61 {  // '='
+      // Single padding is only valid in the final quantum with zero trailing 2 bits.
+      guard isLastQuantum, let v2 = base64AlphabetValue(c2) else { return nil }
+      guard (v2 & 0x03) == 0 else { return nil }
+      bytes.append((v0 << 2) | (v1 >> 4))
+      bytes.append(((v1 & 0x0F) << 4) | (v2 >> 2))
+    } else {
+      guard let v2 = base64AlphabetValue(c2), let v3 = base64AlphabetValue(c3) else {
+        return nil
+      }
+      bytes.append((v0 << 2) | (v1 >> 4))
+      bytes.append(((v1 & 0x0F) << 4) | (v2 >> 2))
+      bytes.append(((v2 & 0x03) << 6) | v3)
+    }
+
+    i += 4
+  }
+
+  return bytes
+}
+
+/// Validates RFC 3629 UTF-8 byte sequences (rejects overlong encodings, surrogates, and > U+10FFFF).
+public func isValidUTF8(_ bytes: [UInt8]) -> Bool {
+  var i = 0
+  while i < bytes.count {
+    let b0 = bytes[i]
+    if b0 <= 0x7F {
+      i += 1
+    } else if b0 >= 0xC2 && b0 <= 0xDF {
+      guard i + 1 < bytes.count else { return false }
+      let b1 = bytes[i + 1]
+      guard b1 >= 0x80 && b1 <= 0xBF else { return false }
+      i += 2
+    } else if b0 == 0xE0 {
+      guard i + 2 < bytes.count else { return false }
+      let b1 = bytes[i + 1]
+      let b2 = bytes[i + 2]
+      guard b1 >= 0xA0 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF else { return false }
+      i += 3
+    } else if (b0 >= 0xE1 && b0 <= 0xEC) || b0 == 0xEE || b0 == 0xEF {
+      guard i + 2 < bytes.count else { return false }
+      let b1 = bytes[i + 1]
+      let b2 = bytes[i + 2]
+      guard b1 >= 0x80 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF else { return false }
+      i += 3
+    } else if b0 == 0xED {
+      guard i + 2 < bytes.count else { return false }
+      let b1 = bytes[i + 1]
+      let b2 = bytes[i + 2]
+      guard b1 >= 0x80 && b1 <= 0x9F && b2 >= 0x80 && b2 <= 0xBF else { return false }
+      i += 3
+    } else if b0 == 0xF0 {
+      guard i + 3 < bytes.count else { return false }
+      let b1 = bytes[i + 1]
+      let b2 = bytes[i + 2]
+      let b3 = bytes[i + 3]
+      guard b1 >= 0x90 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF && b3 >= 0x80 && b3 <= 0xBF else {
+        return false
+      }
+      i += 4
+    } else if b0 >= 0xF1 && b0 <= 0xF3 {
+      guard i + 3 < bytes.count else { return false }
+      let b1 = bytes[i + 1]
+      let b2 = bytes[i + 2]
+      let b3 = bytes[i + 3]
+      guard b1 >= 0x80 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF && b3 >= 0x80 && b3 <= 0xBF else {
+        return false
+      }
+      i += 4
+    } else if b0 == 0xF4 {
+      guard i + 3 < bytes.count else { return false }
+      let b1 = bytes[i + 1]
+      let b2 = bytes[i + 2]
+      let b3 = bytes[i + 3]
+      guard b1 >= 0x80 && b1 <= 0x8F && b2 >= 0x80 && b2 <= 0xBF && b3 >= 0x80 && b3 <= 0xBF else {
+        return false
+      }
+      i += 4
+    } else {
+      return false
     }
   }
+  return true
+}
+
+/// Strictly decode UTF-8 bytes into a `String`, returning `nil` on invalid UTF-8 instead of
+/// replacing malformed sequences with U+FFFD.
+public func decodeStrictUTF8(_ bytes: [UInt8]) -> String? {
+  guard isValidUTF8(bytes) else { return nil }
   return String(decoding: bytes, as: UTF8.self)
+}
+
+/// Strictly decode standard RFC 4648 Base64 to a valid UTF-8 `String` (WASM-safe, no Unicode
+/// normalization). Returns `nil` for malformed Base64, non-canonical padding, or non-UTF-8 bytes.
+public func base64Decode(_ encoded: String) -> String? {
+  guard let bytes = base64DecodeBytes(encoded) else { return nil }
+  return decodeStrictUTF8(bytes)
 }
 
 /// Convert a hex ASCII byte to its numeric value (0-15), or -1 if invalid.

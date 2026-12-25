@@ -1,19 +1,27 @@
-/// Binary-search over hardcoded Unicode letter ranges (Lu/Ll/Lt/Lm/Lo).
+/// ASCII fast path + binary search over Unicode 17.0 letter ranges (Lu/Ll/Lt/Lm/Lo, U+0000–U+10FFFF).
 /// Safe in embedded WASM—no stdlib normalization tables needed.
-/// Generated from Unicode 15 via Swift stdlib on macOS (680 ranges, U+0080–U+2FFFF).
 public func unicodeScalarIsLetter(_ value: UInt32) -> Bool {
-  unicodeBinarySearch(unicodeLetterRanges, value)
+  if value < 0x80 {
+    return (value >= 0x41 && value <= 0x5A) || (value >= 0x61 && value <= 0x7A)
+  }
+  return unicodeBinarySearch(unicodeLetterRanges, value)
 }
 
-/// Binary-search over Unicode decimal digit ranges (Nd, 71 ranges).
+/// ASCII fast path + binary search over Unicode 17.0 decimal digit ranges (Nd, U+0000–U+10FFFF).
 public func unicodeScalarIsDigit(_ value: UInt32) -> Bool {
-  unicodeBinarySearch(unicodeDigitRanges, value)
+  if value < 0x80 {
+    return value >= 0x30 && value <= 0x39
+  }
+  return unicodeBinarySearch(unicodeDigitRanges, value)
 }
 
-/// Binary-search over Unicode math+other symbol and letter+other number ranges.
+/// ASCII fast path + binary search over Unicode math+other symbol and letter+other number ranges.
 /// Excludes emoji (U+1F000+) which render badly at small sizes.
 public func unicodeScalarIsVisualSymbolOrNumber(_ value: UInt32) -> Bool {
-  value < 0x1F000 && (
+  if value < 0x80 {
+    return value == 0x2B || (value >= 0x3C && value <= 0x3E) || value == 0x7C || value == 0x7E
+  }
+  return value < 0x1F000 && (
     unicodeBinarySearch(unicodeMathSymbolRanges, value)
     || unicodeBinarySearch(unicodeOtherSymbolRanges, value)
     || unicodeBinarySearch(unicodeLetterNumberRanges, value)
@@ -180,6 +188,7 @@ private let unicodeLetterRanges: [(UInt32, UInt32)] = [
   (0x1EE74,0x1EE77),(0x1EE79,0x1EE7C),(0x1EE7E,0x1EE7E),(0x1EE80,0x1EE89),(0x1EE8B,0x1EE9B),
   (0x1EEA1,0x1EEA3),(0x1EEA5,0x1EEA9),(0x1EEAB,0x1EEBB),(0x20000,0x2A6DF),(0x2A700,0x2B81D),
   (0x2B820,0x2CEAD),(0x2CEB0,0x2EBE0),(0x2EBF0,0x2EE5D),(0x2F800,0x2FA1D),
+  (0x30000,0x3134A),(0x31350,0x33479),
 ]
 
 private let unicodeDigitRanges: [(UInt32, UInt32)] = [
