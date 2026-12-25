@@ -28,6 +28,7 @@ public enum JSONExtractionLimits {
 /// Uses structural top-level member parsing so nested keys, string contents, or malformed JSON
 /// cannot hijack or fabricate the match, without allocating `String` copies for non-matching values.
 public func extractJSONString(_ json: String, key: String) -> String? {
+  guard json.utf8.count <= JSONExtractionLimits.defaultMaxBytes else { return nil }
   let bytes = Array(json.utf8)
   guard case .success(let range?) = extractTopLevelMemberRange(
     bytes, key: key, maxDepth: JSONExtractionLimits.defaultMaxDepth, maxBytes: JSONExtractionLimits.defaultMaxBytes)
@@ -44,6 +45,7 @@ public func extractJSONString(_ json: String, key: String) -> String? {
 /// into UTF-8 text. Rejects unescaped control characters (`U+0000...U+001F`), unknown escape
 /// sequences (`\q`), truncated `\u` escapes, and unpaired surrogates.
 public func decodeStrictJSONEscapes(_ raw: String) -> String? {
+  guard raw.utf8.count <= JSONExtractionLimits.defaultMaxBytes else { return nil }
   let bytes = Array(raw.utf8)
   switch decodeStrictJSONStringSlice(bytes, start: 0, end: bytes.count) {
   case .success(let decoded):
@@ -104,6 +106,7 @@ public func decodeJSONEscapes(_ raw: String) -> String {
 /// (e.g. `"width":123`). Rejects nested keys, non-integer literals (`0.95`, `1e3`), leading zeros
 /// (`01`), overflows, and malformed JSON without allocating `String` copies for skipped members.
 public func extractJSONInt(_ json: String, key: String) -> Int? {
+  guard json.utf8.count <= JSONExtractionLimits.defaultMaxBytes else { return nil }
   let bytes = Array(json.utf8)
   guard case .success(let range?) = extractTopLevelMemberRange(
     bytes, key: key, maxDepth: JSONExtractionLimits.defaultMaxDepth, maxBytes: JSONExtractionLimits.defaultMaxBytes)
@@ -154,7 +157,7 @@ private func extractTopLevelMemberRange(
   maxDepth: Int,
   maxBytes: Int
 ) -> Result<(Int, Int)?, JSONExtractionError> {
-  guard bytes.count <= maxBytes else { return .failure(.inputTooLarge) }
+  guard maxBytes >= 0, bytes.count <= maxBytes else { return .failure(.inputTooLarge) }
   guard maxDepth >= 1 else { return .failure(.nestingTooDeep) }
   let targetBytes = Array(targetKey.utf8)
 
@@ -276,9 +279,9 @@ public func parseJSONObjectMembers(
   maxDepth: Int = JSONExtractionLimits.defaultMaxDepth,
   maxBytes: Int = JSONExtractionLimits.defaultMaxBytes
 ) -> Result<[(String, String)], JSONExtractionError> {
-  let bytes = Array(json.utf8)
-  guard bytes.count <= maxBytes else { return .failure(.inputTooLarge) }
+  guard maxBytes >= 0, json.utf8.count <= maxBytes else { return .failure(.inputTooLarge) }
   guard maxDepth >= 1 else { return .failure(.nestingTooDeep) }
+  let bytes = Array(json.utf8)
 
   var i = jsonSkipSpace(bytes, 0)
   guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
@@ -362,9 +365,9 @@ public func parseJSONArrayElements(
   maxDepth: Int = JSONExtractionLimits.defaultMaxDepth,
   maxBytes: Int = JSONExtractionLimits.defaultMaxBytes
 ) -> Result<[String], JSONExtractionError> {
-  let bytes = Array(json.utf8)
-  guard bytes.count <= maxBytes else { return .failure(.inputTooLarge) }
+  guard maxBytes >= 0, json.utf8.count <= maxBytes else { return .failure(.inputTooLarge) }
   guard maxDepth >= 1 else { return .failure(.nestingTooDeep) }
+  let bytes = Array(json.utf8)
 
   var i = jsonSkipSpace(bytes, 0)
   guard i < bytes.count else { return .failure(.unexpectedEndOfInput) }
@@ -430,8 +433,8 @@ public func parseJSONStringLiteral(
   _ raw: String,
   maxBytes: Int = JSONExtractionLimits.defaultMaxBytes
 ) -> Result<String, JSONExtractionError> {
+  guard maxBytes >= 0, raw.utf8.count <= maxBytes else { return .failure(.inputTooLarge) }
   let bytes = Array(raw.utf8)
-  guard bytes.count <= maxBytes else { return .failure(.inputTooLarge) }
   guard bytes.count >= 2, bytes[0] == 34 else { return .failure(.invalidLiteral) }
   switch parseJSONString(bytes, from: 0) {
   case .failure(let err):

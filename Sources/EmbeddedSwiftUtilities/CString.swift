@@ -223,54 +223,126 @@ public func stringPrefix(_ string: String, _ count: Int) -> String {
   return String(decoding: utf8[0..<end], as: UTF8.self)
 }
 
-public func stringContainsCaseInsensitive(_ haystack: String, _ needle: String) -> Bool {
-  let nBytes = Array(needle.utf8)
-  if nBytes.isEmpty { return true }
-  let hBytes = Array(haystack.utf8)
-  if nBytes.count > hBytes.count { return false }
+@inline(__always)
+private func asciiFold(_ byte: UInt8) -> UInt8 {
+  return (byte >= 65 && byte <= 90) ? byte + 32 : byte
+}
 
-  let maxIndex = hBytes.count - nBytes.count
+/// Builds the Knuth–Morris–Pratt longest proper prefix-suffix (LPS) table for `pattern` in O(m).
+/// For case-insensitive search, pass an already `asciiFold`-ed pattern.
+private func kmpPrefixTable(_ pattern: [UInt8]) -> [Int] {
+  let m = pattern.count
+  var lps = [Int](repeating: 0, count: m)
+  if m <= 1 { return lps }
 
-  for i in 0...maxIndex {
-    var matches = true
-    for j in 0..<nBytes.count {
-      let h = hBytes[i + j]
-      let n = nBytes[j]
+  var length = 0
+  var i = 1
+  while i < m {
+    if pattern[i] == pattern[length] {
+      length += 1
+      lps[i] = length
+      i += 1
+    } else if length > 0 {
+      length = lps[length - 1]
+    } else {
+      lps[i] = 0
+      i += 1
+    }
+  }
+  return lps
+}
 
-      // ASCII case-insensitive comparison
-      // a-z: 97-122. A-Z: 65-90.
-      if h != n {
-        let hLower = (h >= 65 && h <= 90) ? h + 32 : h
-        let nLower = (n >= 65 && n <= 90) ? n + 32 : n
-        if hLower != nLower {
-          matches = false
-          break
-        }
+/// Linear-time byte-pattern search (Knuth–Morris–Pratt) starting at `start` in `haystack`.
+/// For `caseInsensitive == true`, `pattern` must already be ASCII-folded via `asciiFold`.
+/// For `pattern.count > 1`, `lps` must be `kmpPrefixTable(pattern)`.
+private func kmpSearch(
+  in haystack: [UInt8],
+  pattern: [UInt8],
+  lps: [Int],
+  from start: Int,
+  caseInsensitive: Bool
+) -> Int? {
+  let n = haystack.count
+  let m = pattern.count
+  guard start >= 0, start <= n else { return nil }
+  if m == 0 { return start }
+  guard m <= n - start else { return nil }
+
+  // Fast path for single-byte needles (zero LPS table access).
+  if m == 1 {
+    let target = pattern[0]
+    var i = start
+    if caseInsensitive {
+      while i < n {
+        if asciiFold(haystack[i]) == target { return i }
+        i += 1
+      }
+    } else {
+      while i < n {
+        if haystack[i] == target { return i }
+        i += 1
       }
     }
-    if matches { return true }
+    return nil
   }
-  return false
+
+  var i = start
+  var j = 0
+  if caseInsensitive {
+    while i < n {
+      if asciiFold(haystack[i]) == pattern[j] {
+        i += 1
+        j += 1
+        if j == m {
+          return i - m
+        }
+      } else if j > 0 {
+        j = lps[j - 1]
+      } else {
+        i += 1
+      }
+    }
+  } else {
+    while i < n {
+      if haystack[i] == pattern[j] {
+        i += 1
+        j += 1
+        if j == m {
+          return i - m
+        }
+      } else if j > 0 {
+        j = lps[j - 1]
+      } else {
+        i += 1
+      }
+    }
+  }
+  return nil
+}
+
+public func stringContainsCaseInsensitive(_ haystack: String, _ needle: String) -> Bool {
+  if needle.utf8.isEmpty { return true }
+  if needle.utf8.count > haystack.utf8.count { return false }
+  let hBytes = Array(haystack.utf8)
+  var foldedNeedle = Array(needle.utf8)
+  for i in 0..<foldedNeedle.count {
+    foldedNeedle[i] = asciiFold(foldedNeedle[i])
+  }
+  let lps = foldedNeedle.count > 1 ? kmpPrefixTable(foldedNeedle) : []
+  return kmpSearch(
+    in: hBytes, pattern: foldedNeedle, lps: lps, from: 0, caseInsensitive: true
+  ) != nil
 }
 
 public func stringIndexOf(_ haystack: String, _ needle: String) -> Int? {
+  if needle.utf8.isEmpty { return 0 }
+  if needle.utf8.count > haystack.utf8.count { return nil }
   let hBytes = Array(haystack.utf8)
   let nBytes = Array(needle.utf8)
-  if nBytes.isEmpty { return 0 }
-  if nBytes.count > hBytes.count { return nil }
-
-  let maxIndex = hBytes.count - nBytes.count
-  for i in 0...maxIndex {
-    var matches = true
-    for j in 0..<nBytes.count {
-      if hBytes[i + j] != nBytes[j] {
-        matches = false
-        break
-      }
-    }
-    if matches { return i }
-  }
-  return nil
+  let lps = nBytes.count > 1 ? kmpPrefixTable(nBytes) : []
+  return kmpSearch(
+    in: hBytes, pattern: nBytes, lps: lps, from: 0, caseInsensitive: false
+  )
 }
 
 public func stringIndexOfChar(_ string: String, _ char: CChar) -> Int? {
@@ -329,79 +401,71 @@ public func stringRepeating(_ string: String, count: Int) -> String {
 }
 
 public func stringSplit(_ string: String, separator: String) -> [String] {
-  let nBytes = Array(separator.utf8)
-  if nBytes.isEmpty { return [string] }
+  if separator.utf8.isEmpty { return [string] }
+  if separator.utf8.count > string.utf8.count { return [string] }
   let hBytes = Array(string.utf8)
+  let nBytes = Array(separator.utf8)
+  let lps = nBytes.count > 1 ? kmpPrefixTable(nBytes) : []
+
   var results: [String] = []
-
-  var currentStart = 0
-  var i = 0
-  let maxI = hBytes.count - nBytes.count
-
-  while i <= maxI {
-    var matches = true
-    for j in 0..<nBytes.count {
-      if hBytes[i + j] != nBytes[j] {
-        matches = false
-        break
-      }
-    }
-
-    if matches {
-      // Found separator
-      if i > currentStart {
-        let slice = hBytes[currentStart..<i]
-        results.append(String(decoding: slice, as: UTF8.self))
-      } else {
-        results.append("")
-      }
-      i += nBytes.count
-      currentStart = i
+  var cursor = 0
+  while let match = kmpSearch(
+    in: hBytes, pattern: nBytes, lps: lps, from: cursor, caseInsensitive: false
+  ) {
+    if match > cursor {
+      results.append(String(decoding: hBytes[cursor..<match], as: UTF8.self))
     } else {
-      i += 1
+      results.append("")
     }
+    cursor = match + nBytes.count
   }
 
-  // Add remaining
-  if currentStart <= hBytes.count {
-    let slice = hBytes[currentStart..<hBytes.count]
-    results.append(String(decoding: slice, as: UTF8.self))
+  if results.isEmpty { return [string] }
+  if cursor < hBytes.count {
+    results.append(String(decoding: hBytes[cursor..<hBytes.count], as: UTF8.self))
+  } else {
+    results.append("")
   }
 
   return results
 }
 
 public func stringReplace(_ string: String, _ target: String, _ replacement: String) -> String {
-  let tBytes = Array(target.utf8)
-  if tBytes.isEmpty { return string }
+  if target.utf8.isEmpty { return string }
+  if target.utf8.count > string.utf8.count { return string }
   let hBytes = Array(string.utf8)
+  let tBytes = Array(target.utf8)
+  let lps = tBytes.count > 1 ? kmpPrefixTable(tBytes) : []
+
+  guard
+    let firstMatch = kmpSearch(
+      in: hBytes, pattern: tBytes, lps: lps, from: 0, caseInsensitive: false
+    )
+  else {
+    return string
+  }
+
   let rBytes = Array(replacement.utf8)
   var result: [UInt8] = []
+  result.reserveCapacity(hBytes.count)
 
-  var i = 0
-  let maxI = hBytes.count - tBytes.count
-
-  while i < hBytes.count {
-    var matches = false
-    if i <= maxI {
-      matches = true
-      for j in 0..<tBytes.count {
-        if hBytes[i + j] != tBytes[j] {
-          matches = false
-          break
-        }
-      }
+  var cursor = 0
+  var match: Int? = firstMatch
+  while let m = match {
+    if m > cursor {
+      result.append(contentsOf: hBytes[cursor..<m])
     }
-
-    if matches {
-      // Found target, add replacement
+    if !rBytes.isEmpty {
       result.append(contentsOf: rBytes)
-      i += tBytes.count
-    } else {
-      // No match, add current byte
-      result.append(hBytes[i])
-      i += 1
     }
+    cursor = m + tBytes.count
+    match = kmpSearch(
+      in: hBytes, pattern: tBytes, lps: lps, from: cursor, caseInsensitive: false
+    )
+  }
+
+  if cursor < hBytes.count {
+    result.append(contentsOf: hBytes[cursor..<hBytes.count])
   }
 
   return String(decoding: result, as: UTF8.self)
