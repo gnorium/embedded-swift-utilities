@@ -500,6 +500,14 @@ public func stringRemoveSuffix(_ string: String, _ suffix: String) -> String {
 
 /// Safe integer parsing that avoids Unicode normalization
 public func parseInt(_ string: String) -> Int? {
+  guard let value = parseInt64(string) else { return nil }
+  return Int(exactly: value)
+}
+
+/// Safe 64-bit signed integer parsing from ASCII UTF-8 bytes with checked overflow detection.
+/// Avoids Unicode normalization and preserves identical `Int64.min...Int64.max` range on 32-bit
+/// wasm32 and 64-bit platforms.
+public func parseInt64(_ string: String) -> Int64? {
   let utf8 = Array(string.utf8)
   if utf8.isEmpty { return nil }
 
@@ -514,12 +522,12 @@ public func parseInt(_ string: String) -> Int? {
 
   if i >= utf8.count { return nil }
 
-  var acc = 0
+  var acc: Int64 = 0
   while i < utf8.count {
     let byte = utf8[i]
     // Check if it's a digit (0-9 = 48-57)
     guard byte >= 48 && byte <= 57 else { return nil }
-    let digit = Int(byte - 48)
+    let digit = Int64(byte - 48)
     let mul = acc.multipliedReportingOverflow(by: 10)
     guard !mul.overflow else { return nil }
     if isNegative {
