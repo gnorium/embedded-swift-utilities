@@ -26,7 +26,11 @@ public func toString(_ staticString: StaticString) -> String {
   }
 }
 
-/// ASCII-only lowercase conversion (WASM-safe, avoids Unicode normalization)
+/// Strictly ASCII-only lowercase conversion (`A`–`Z` → `a`–`z`, leaving non-ASCII
+/// UTF-8 bytes untouched; WASM-safe, avoids Unicode normalization).
+/// Intended for ASCII protocol tokens and identifiers; human-language UI controls
+/// must use Unicode-aware case folding (`WebAPIs.stringCaseFold` on client or
+/// precomputed NFC case-folded search keys on server).
 public func stringLowercased(_ string: String) -> String {
   let utf8 = Array(string.utf8)
   var result: [UInt8] = []
@@ -37,7 +41,11 @@ public func stringLowercased(_ string: String) -> String {
   return String(decoding: result, as: UTF8.self)
 }
 
-/// ASCII-only uppercase conversion (WASM-safe, avoids Unicode normalization)
+/// Strictly ASCII-only uppercase conversion (`a`–`z` → `A`–`Z`, leaving non-ASCII
+/// UTF-8 bytes untouched; WASM-safe, avoids Unicode normalization).
+/// Intended for ASCII protocol tokens and identifiers; human-language UI controls
+/// must use Unicode-aware case folding (`WebAPIs.stringCaseFold` on client or
+/// precomputed NFC case-folded search keys on server).
 public func stringUppercased(_ string: String) -> String {
   let utf8 = Array(string.utf8)
   var result: [UInt8] = []
@@ -320,6 +328,11 @@ private func kmpSearch(
   return nil
 }
 
+/// Strictly ASCII-only case-insensitive substring check (KMP linear-time search
+/// folding `A`–`Z` → `a`–`z` only, leaving non-ASCII UTF-8 bytes untouched; WASM-safe).
+/// Intended for ASCII protocol identifiers (HTTP/HTML/CSS/XML/MIME tokens);
+/// human-language controls must match against Unicode NFC case-folded search keys
+/// (`WebAPIs.stringCaseFold` on client / NFC + Unicode lowercasing on server).
 public func stringContainsCaseInsensitive(_ haystack: String, _ needle: String) -> Bool {
   if needle.utf8.isEmpty { return true }
   if needle.utf8.count > haystack.utf8.count { return false }

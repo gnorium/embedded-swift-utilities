@@ -13,6 +13,7 @@ public enum JSONExtractionError: Error, Equatable, Sendable {
   case mismatchedClosingDelimiter
   case invalidStringEscape
   case unescapedControlCharacter
+  case unescapedQuote
   case invalidNumber
   case invalidLiteral
   case trailingData
@@ -42,8 +43,8 @@ public func extractJSONString(_ json: String, key: String) -> String? {
 }
 
 /// Strictly decode RFC 8259 JSON string-body escapes (`\n`, `\"`, `\\`, `\uXXXX`, surrogate pairs)
-/// into UTF-8 text. Rejects unescaped control characters (`U+0000...U+001F`), unknown escape
-/// sequences (`\q`), truncated `\u` escapes, and unpaired surrogates.
+/// into UTF-8 text. Rejects unescaped control characters (`U+0000...U+001F`), unescaped double
+/// quotes (`"`), unknown escape sequences (`\q`), truncated `\u` escapes, and unpaired surrogates.
 public func decodeStrictJSONEscapes(_ raw: String) -> String? {
   guard raw.utf8.count <= JSONExtractionLimits.defaultMaxBytes else { return nil }
   let bytes = Array(raw.utf8)
@@ -532,6 +533,8 @@ private func appendUTF8Scalar(_ codepoint: UInt32, to result: inout [UInt8]) {
 }
 
 /// Strictly decodes the body of a JSON string (excluding surrounding quotes) in `start..<end`.
+/// Rejects unescaped control characters (`0x00...0x1F`), unescaped double quotes (`0x22`),
+/// unknown escapes, truncated `\u` escapes, and unpaired surrogates per RFC 8259 §7.
 private func decodeStrictJSONStringSlice(
   _ bytes: [UInt8],
   start: Int,
@@ -544,6 +547,9 @@ private func decodeStrictJSONStringSlice(
     let b = bytes[i]
     if b < 0x20 {
       return .failure(.unescapedControlCharacter)
+    }
+    if b == 0x22 {  // unescaped '"'
+      return .failure(.unescapedQuote)
     }
     if b != 92 {  // not '\'
       result.append(b)
