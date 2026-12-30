@@ -130,6 +130,39 @@ final class EmbeddedUtilitiesEncodingAndJSONTests: XCTestCase {
     XCTAssertEqual(appended, "1.7976931348623157e+308")
   }
 
+  func testFloatFormattingInterpolationAndAppend() {
+    let samples: [Float] = [
+      0.0,
+      -0.0,
+      1.0,
+      -1.0,
+      42.0,
+      -0.5,
+      1.5,
+      0.1,
+      Float.greatestFiniteMagnitude,
+      Float.leastNonzeroMagnitude,
+      .nan,
+      .infinity,
+      -.infinity,
+    ]
+
+    for sample in samples {
+      let expected = doubleToString(Double(sample))
+      XCTAssertEqual("\(sample)", expected)
+
+      var buffer = ""
+      buffer.append(sample)
+      XCTAssertEqual(buffer, expected)
+    }
+
+    XCTAssertEqual("\(Float(42.0))", "42")
+    XCTAssertEqual("\(Float(-0.5))", "-0.5")
+    XCTAssertEqual("\(Float.nan)", "NaN")
+    XCTAssertEqual("\(Float.infinity)", "Infinity")
+    XCTAssertEqual("\(-Float.infinity)", "-Infinity")
+  }
+
   func testParseDoubleTracksSignificantDigitsAndExponentSeparately() throws {
     // 1 followed by 309 zeros with e-309 equals 1.0 (must not overflow intermediate mantissa).
     let hugeMantissaOne = "1" + String(repeating: "0", count: 309) + "e-309"

@@ -7,6 +7,10 @@ extension String.StringInterpolation {
     appendLiteral(doubleToString(value))
   }
 
+  public mutating func appendInterpolation(_ value: Float) {
+    appendLiteral(doubleToString(Double(value)))
+  }
+
   public mutating func appendInterpolation(_ value: String) {
     appendLiteral(value)
   }
@@ -30,6 +34,10 @@ extension String {
 
   public mutating func append(_ value: Double) {
     self.append(doubleToString(value))
+  }
+
+  public mutating func append(_ value: Float) {
+    self.append(doubleToString(Double(value)))
   }
 
   public mutating func append(_ value: Bool) {
