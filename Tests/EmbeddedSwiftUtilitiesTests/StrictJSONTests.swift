@@ -1,12 +1,12 @@
 import EmbeddedSwiftUtilities
 import XCTest
 
-final class Wave38StrictJSONTests: XCTestCase {
+final class StrictJSONTests: XCTestCase {
 
-  // MARK: - Finding #31: Reject Unescaped Double Quotes in Strict JSON String-Body Decoder
+  // MARK: - Reject Unescaped Double Quotes in Strict JSON String-Body Decoder
 
   func testDecodeStrictJSONEscapesRejectsUnescapedQuotes() {
-    // Reproducer #31: raw bytes [0x61, 0x22, 0x62] ("a\"b" with unescaped quote).
+    // Raw bytes [0x61, 0x22, 0x62] ("a\"b" with unescaped quote).
     let reproducer = String(decoding: [0x61, 0x22, 0x62], as: UTF8.self)
     XCTAssertEqual(reproducer, #"a"b"#)
     XCTAssertNil(decodeStrictJSONEscapes(reproducer))

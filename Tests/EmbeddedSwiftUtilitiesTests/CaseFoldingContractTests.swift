@@ -1,12 +1,11 @@
 import EmbeddedSwiftUtilities
 import XCTest
 
-/// Wave 50 (`WP-50F`, Finding `F36`):
 /// Verifies that `EmbeddedSwiftUtilities`'s byte-level case helpers retain their
 /// strictly ASCII-only contract for protocol identifiers (leaving non-ASCII UTF-8
 /// scalars and normalization forms untouched), while human-language controls use
 /// Unicode-aware NFC case-folding (`WebAPIs.stringCaseFold` / server pre-folded keys).
-final class Wave50CaseFoldingContractTests: XCTestCase {
+final class CaseFoldingContractTests: XCTestCase {
 
   func testStringLowercasedRetainsStrictASCIIContract() {
     // ASCII letters fold across the entire A-Z range without touching neighbors ('@'=64, '['=91).

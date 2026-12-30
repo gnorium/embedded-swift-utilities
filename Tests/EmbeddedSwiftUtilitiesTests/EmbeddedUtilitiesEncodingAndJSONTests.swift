@@ -2,12 +2,12 @@ import EmbeddedSwiftUtilities
 import Foundation
 import XCTest
 
-final class AstraEmbeddedUtilitiesAuditTests: XCTestCase {
+final class EmbeddedUtilitiesEncodingAndJSONTests: XCTestCase {
 
-  // MARK: - P1-03: Exact IEEE 754 Double Formatting & Parsing
+  // MARK: - Exact IEEE 754 Double Formatting & Parsing
 
   func testFiniteDoubleExactBitPatternRoundTrips() throws {
-    // Specific audit reproductions that previously lost precision, underflowed, clamped, or overflowed.
+    // Regression cases that previously lost precision, underflowed, clamped, or overflowed.
     XCTAssertEqual(doubleToString(1.00000000004), "1.00000000004")
     XCTAssertEqual(doubleToString(0.00000100004), "0.00000100004")
     XCTAssertEqual(doubleToString(1e-12), "1e-12")
@@ -176,7 +176,7 @@ final class AstraEmbeddedUtilitiesAuditTests: XCTestCase {
     }
   }
 
-  // MARK: - P1-08: Strict RFC 8259 JSON Extraction
+  // MARK: - Strict RFC 8259 JSON Extraction
 
   private func assertObjectFailure(
     _ json: String,
@@ -306,7 +306,7 @@ final class AstraEmbeddedUtilitiesAuditTests: XCTestCase {
     XCTAssertEqual(extractJSONString(largePayload, key: "raw")?.count, 200_000)
   }
 
-  // MARK: - P2-16: UTF-8 Scalar-Boundary Safe stringSubstring
+  // MARK: - UTF-8 Scalar-Boundary Safe stringSubstring
 
   func testStringSubstringNeverSplitsMultiByteUTF8Scalars() {
     // "é" is 2 UTF-8 bytes: [0xC3, 0xA9]. Offset 1 is an interior continuation byte.
@@ -349,7 +349,7 @@ final class AstraEmbeddedUtilitiesAuditTests: XCTestCase {
     XCTAssertEqual(stringSubstringExact("aé", from: 1, to: 3), "é")
   }
 
-  // MARK: - P2-17: Unicode Classification (ASCII + Plane 3 CJK Extensions)
+  // MARK: - Unicode Classification (ASCII + Plane 3 CJK Extensions)
 
   func testUnicodeClassificationCoversASCIIAndSupplementaryIdeographs() {
     // ASCII letters
@@ -397,7 +397,7 @@ final class AstraEmbeddedUtilitiesAuditTests: XCTestCase {
     XCTAssertFalse(unicodeScalarIsGridChar(0x21))
   }
 
-  // MARK: - P2-18: Strict Canonical Base64 Decoding
+  // MARK: - Strict Canonical Base64 Decoding
 
   func testBase64StrictDecodingRejectsMalformedAndNonCanonicalInputs() {
     // Valid canonical Base64 round trips.
@@ -423,7 +423,7 @@ final class AstraEmbeddedUtilitiesAuditTests: XCTestCase {
 
     // Malformed & non-canonical Base64 must return nil (never silently repair "T!Q==" into "M").
     let malformed = [
-      "T!Q==",      // Illegal character inside input (audit reproduction)
+      "T!Q==",      // Illegal character inside input
       "T!==",       // Illegal character in valid-length quantum
       "TQ=!",       // Illegal trailing character
       "TQ",         // Missing padding / non-multiple of 4

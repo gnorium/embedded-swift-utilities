@@ -2,9 +2,9 @@ import EmbeddedSwiftUtilities
 import Foundation
 import XCTest
 
-final class Wave21EmbeddedUtilitiesTests: XCTestCase {
+final class JSONBoundsAndKMPSearchTests: XCTestCase {
 
-  // MARK: - Finding #35: Pre-Allocation JSON Size Limits
+  // MARK: - Pre-Allocation JSON Size Limits
 
   private func assertObjectFailure(
     _ json: String,
@@ -114,7 +114,7 @@ final class Wave21EmbeddedUtilitiesTests: XCTestCase {
     XCTAssertEqual(decodeStrictJSONEscapes(#"hello\nworld"#), "hello\nworld")
   }
 
-  // MARK: - Finding #36: Linear-Time KMP Byte Search Correctness
+  // MARK: - Linear-Time KMP Byte Search Correctness
 
   func testKMPIndexOfAndContainsCorrectness() {
     // Empty needle semantics.
