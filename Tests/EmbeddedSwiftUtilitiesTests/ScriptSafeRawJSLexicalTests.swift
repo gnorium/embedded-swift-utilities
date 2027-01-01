@@ -76,6 +76,152 @@ final class ScriptSafeRawJSLexicalTests: XCTestCase {
     )
   }
 
+  func testUnicodeWhitespaceAndLineTerminatorsTerminateKeywordsBeforeRegexLiterals() {
+    let unicodeSpaces: [String] = [
+      "\u{00A0}",  // NO-BREAK SPACE
+      "\u{1680}",  // OGHAM SPACE MARK
+      "\u{2000}",  // EN QUAD
+      "\u{2003}",  // EM SPACE
+      "\u{200A}",  // HAIR SPACE
+      "\u{2028}",  // LINE SEPARATOR
+      "\u{2029}",  // PARAGRAPH SEPARATOR
+      "\u{202F}",  // NARROW NO-BREAK SPACE
+      "\u{205F}",  // MEDIUM MATHEMATICAL SPACE
+      "\u{3000}",  // IDEOGRAPHIC SPACE
+      "\u{FEFF}",  // ZERO WIDTH NO-BREAK SPACE / BOM
+    ]
+
+    for ws in unicodeSpaces {
+      let retComment = "return\(ws)/<!--/.test(s)"
+      XCTAssertEqual(
+        scriptSafeRawJS(retComment),
+        "return\(ws)/\\x3c!--/.test(s)",
+        "Regex after return + Unicode whitespace must stay a regex"
+      )
+
+      let retScript = "return\(ws)/</script/.test(s)"
+      XCTAssertEqual(
+        scriptSafeRawJS(retScript),
+        "return\(ws)/\\x3c/script/.test(s)",
+        "Closing-script regex after return + Unicode whitespace must stay a regex"
+      )
+
+      let elseRegex = "else\(ws)/<!--/.test(s)"
+      XCTAssertEqual(scriptSafeRawJS(elseRegex), "else\(ws)/\\x3c!--/.test(s)")
+
+      let typeofRegex = "typeof\(ws)/<!--/.test(s)"
+      XCTAssertEqual(scriptSafeRawJS(typeofRegex), "typeof\(ws)/\\x3c!--/.test(s)")
+    }
+
+    // Condition keyword separated from `(` by NBSP still classifies following `/` as regex.
+    XCTAssertEqual(
+      scriptSafeRawJS("if\u{00A0}(ok)\u{00A0}/<!--/.test(s)"),
+      "if\u{00A0}(ok)\u{00A0}/\\x3c!--/.test(s)"
+    )
+
+    // Non-ASCII identifier followed by NBSP keeps division classification intact.
+    XCTAssertEqual(
+      scriptSafeRawJS("const café\u{00A0}= a / b; const s = \"</script>\";"),
+      "const café\u{00A0}= a / b; const s = \"<\\/script>\";"
+    )
+
+    // Line Separator terminates a malformed regex so subsequent strings are still escaped.
+    let unclosedBeforeLS = "const r = /unclosed\u{2028}const s = \"</script>\";"
+    let safeUnclosed = scriptSafeRawJS(unclosedBeforeLS)
+    XCTAssertEqual(safeUnclosed, "const r = /unclosed\u{2028}const s = \"<\\/script>\";")
+    XCTAssertFalse(safeUnclosed.lowercased().contains("</script"))
+  }
+
+  func testDivisionAfterObjectFunctionAndClassExpressionsDoesNotCorruptLaterScript() {
+    // Object literal followed by division and a subsequent `0</script/` comparison+regex.
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const q = {} / 2; const ok = 0</script/.test("script")"#),
+      #"const q = {} / 2; const ok = 0< /script/.test("script")"#
+    )
+
+    // Nested object literals, ternary branches, optional chaining, and template interpolations.
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const q = { a: 1, b: { c: 2 } / 3 } / 4; const ok = 0</script/.test("script")"#),
+      #"const q = { a: 1, b: { c: 2 } / 3 } / 4; const ok = 0< /script/.test("script")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const q = cond ? {} / 2 : {} / 3; const s = "</script>";"#),
+      #"const q = cond ? {} / 2 : {} / 3; const s = "<\/script>";"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const x = a?.b / 2; const ok = 0</script/.test("script")"#),
+      #"const x = a?.b / 2; const ok = 0< /script/.test("script")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const t = `${{} / 2} </script>`;"#),
+      #"const t = `${{} / 2} <\/script>`;"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const o = { m() { if (a) {} /<!--/.test(s) } } / 2; const ok = 0</script/.test("script")"#),
+      #"const o = { m() { if (a) {} /\x3c!--/.test(s) } } / 2; const ok = 0< /script/.test("script")"#
+    )
+
+    // Function, generator, async-function, class, and `export default` expressions before division.
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const f = function() {} / 2; const ok = 0</script/.test("script")"#),
+      #"const f = function() {} / 2; const ok = 0< /script/.test("script")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const g = function* named(x = {}) {} / 2; const ok = 0</script/.test("script")"#),
+      #"const g = function* named(x = {}) {} / 2; const ok = 0< /script/.test("script")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const af = async function() {} / 2; const ok = 0</script/.test("script")"#),
+      #"const af = async function() {} / 2; const ok = 0< /script/.test("script")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"const C = class Foo extends (Base) {} / 2; const ok = 0</script/.test("script")"#),
+      #"const C = class Foo extends (Base) {} / 2; const ok = 0< /script/.test("script")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"export default {} / 2; const ok = 0</script/.test("script")"#),
+      #"export default {} / 2; const ok = 0< /script/.test("script")"#
+    )
+
+    // Statement blocks, declarations, arrow bodies, labels, and switch cases still allow regexes after `}`.
+    XCTAssertEqual(
+      scriptSafeRawJS(#"if (ok) {} /<!--/.test("</script>")"#),
+      #"if (ok) {} /\x3c!--/.test("<\/script>")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"{ const x = 1; } /<!--/.test("</script>")"#),
+      #"{ const x = 1; } /\x3c!--/.test("<\/script>")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"lbl: { break lbl; } /<!--/.test("</script>")"#),
+      #"lbl: { break lbl; } /\x3c!--/.test("<\/script>")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS("function f() {}\n/<!--/.test(\"</script>\")"),
+      "function f() {}\n/\\x3c!--/.test(\"<\\/script>\")"
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS("class C {}\n/<!--/.test(\"</script>\")"),
+      "class C {}\n/\\x3c!--/.test(\"<\\/script>\")"
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS("const f = () => {}\n/<!--/.test(\"</script>\")"),
+      "const f = () => {}\n/\\x3c!--/.test(\"<\\/script>\")"
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"try {} catch (e) {} finally {} /<!--/.test("</script>")"#),
+      #"try {} catch (e) {} finally {} /\x3c!--/.test("<\/script>")"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS(#"switch (x) { case 1: {} /<!--/.test("</script>"); break; }"#),
+      #"switch (x) { case 1: {} /\x3c!--/.test("<\/script>"); break; }"#
+    )
+    XCTAssertEqual(
+      scriptSafeRawJS("return\n{ a: 1 }\n/<!--/.test(\"</script>\")"),
+      "return\n{ a: 1 }\n/\\x3c!--/.test(\"<\\/script>\")"
+    )
+  }
+
   func testUnrelatedScriptsFastPathUnchangedAndSecurityInvariantHoldsForAdversarialInputs() {
     let benign = "if (a < b && c > d) { console.log(a / b); }"
     XCTAssertEqual(scriptSafeRawJS(benign), benign)

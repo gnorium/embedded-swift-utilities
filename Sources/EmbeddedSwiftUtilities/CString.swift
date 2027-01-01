@@ -161,74 +161,218 @@ public func stringEndsWith(_ string: String, _ suffix: String) -> Bool {
   return true
 }
 
+@inline(__always)
+private func isUTF8ContinuationByte(_ byte: UInt8) -> Bool {
+  (byte & 0xC0) == 0x80
+}
+
+/// Decodes a UTF-8 byte range directly from borrowed contiguous storage without copying the full source.
+private func decodeUTF8BufferRange(
+  _ buffer: UnsafeBufferPointer<UInt8>,
+  from start: Int,
+  to end: Int,
+  exact: Bool
+) -> String? {
+  let count = buffer.count
+  guard start >= 0 && end <= count && start <= end else { return nil }
+  if exact {
+    if start < count && isUTF8ContinuationByte(buffer[start]) {
+      return nil
+    }
+    if end < count && isUTF8ContinuationByte(buffer[end]) {
+      return nil
+    }
+    if start == end { return "" }
+    return String(decoding: UnsafeBufferPointer(rebasing: buffer[start..<end]), as: UTF8.self)
+  } else {
+    var safeStart = start
+    while safeStart > 0 && safeStart < count && isUTF8ContinuationByte(buffer[safeStart]) {
+      safeStart -= 1
+    }
+    var safeEnd = end
+    while safeEnd > 0 && safeEnd < count && isUTF8ContinuationByte(buffer[safeEnd]) {
+      safeEnd -= 1
+    }
+    guard safeStart < safeEnd else { return "" }
+    return String(decoding: UnsafeBufferPointer(rebasing: buffer[safeStart..<safeEnd]), as: UTF8.self)
+  }
+}
+
+/// Indexed `String.UTF8View` range decoder used when a `String` has inline small-string
+/// or non-contiguous storage where `withContiguousStorageIfAvailable` returns `nil`.
+private func decodeUTF8ViewRange(
+  _ utf8: String.UTF8View,
+  count: Int,
+  from start: Int,
+  to end: Int,
+  exact: Bool
+) -> String? {
+  guard start >= 0 && end <= count && start <= end else { return nil }
+  if exact {
+    let startIndex = utf8.index(utf8.startIndex, offsetBy: start)
+    if start < count && isUTF8ContinuationByte(utf8[startIndex]) {
+      return nil
+    }
+    let endIndex =
+      start == end
+      ? startIndex
+      : utf8.index(startIndex, offsetBy: end - start)
+    if end < count && isUTF8ContinuationByte(utf8[endIndex]) {
+      return nil
+    }
+    if startIndex == endIndex { return "" }
+    return String(decoding: utf8[startIndex..<endIndex], as: UTF8.self)
+  } else {
+    var startIndex = utf8.index(utf8.startIndex, offsetBy: start)
+    var endIndex =
+      start == end
+      ? startIndex
+      : utf8.index(startIndex, offsetBy: end - start)
+    while startIndex > utf8.startIndex && startIndex < utf8.endIndex
+      && isUTF8ContinuationByte(utf8[startIndex])
+    {
+      startIndex = utf8.index(before: startIndex)
+    }
+    while endIndex > utf8.startIndex && endIndex < utf8.endIndex
+      && isUTF8ContinuationByte(utf8[endIndex])
+    {
+      endIndex = utf8.index(before: endIndex)
+    }
+    guard startIndex < endIndex else { return "" }
+    return String(decoding: utf8[startIndex..<endIndex], as: UTF8.self)
+  }
+}
+
+/// Shared range-decoding entry point over borrowed UTF-8 storage with an indexed view fallback.
+private func decodeUTF8StringRange(
+  _ string: String,
+  from start: Int,
+  to end: Int,
+  exact: Bool
+) -> String? {
+  let utf8 = string.utf8
+  let count = utf8.count
+  guard start >= 0 && end <= count && start <= end else { return nil }
+  if start == 0 && end == count {
+    return string
+  }
+  switch utf8.withContiguousStorageIfAvailable({ buffer in
+    decodeUTF8BufferRange(buffer, from: start, to: end, exact: exact)
+  }) {
+  case .some(let decoded):
+    return decoded
+  case .none:
+    return decodeUTF8ViewRange(utf8, count: count, from: start, to: end, exact: exact)
+  }
+}
+
 /// Returns the substring from `byteOffset` to the end of `string`.
 /// If `byteOffset` lands on a UTF-8 continuation byte, retreats to the scalar's leading byte
 /// so a multi-byte character is never split into U+FFFD (`EF BF BD`).
 public func stringSubstring(_ string: String, from byteOffset: Int) -> String {
-  let utf8 = Array(string.utf8)
-  guard byteOffset >= 0 && byteOffset < utf8.count else { return "" }
-  var start = byteOffset
-  while start > 0 && (utf8[start] & 0xC0) == 0x80 {
-    start -= 1
-  }
-  return String(decoding: utf8[start...], as: UTF8.self)
+  let count = string.utf8.count
+  guard byteOffset >= 0 && byteOffset < count else { return "" }
+  return decodeUTF8StringRange(string, from: byteOffset, to: count, exact: false) ?? ""
 }
 
 /// Returns the substring in `start..<end`.
 /// If either offset lands on a UTF-8 continuation byte, retreats to the enclosing scalar's
 /// leading byte so multi-byte characters are never split into U+FFFD (`EF BF BD`).
 public func stringSubstring(_ string: String, from start: Int, to end: Int) -> String {
-  let utf8 = Array(string.utf8)
-  guard start >= 0 && end <= utf8.count && start <= end else { return "" }
-  var safeStart = start
-  while safeStart > 0 && safeStart < utf8.count && (utf8[safeStart] & 0xC0) == 0x80 {
-    safeStart -= 1
+  decodeUTF8StringRange(string, from: start, to: end, exact: false) ?? ""
+}
+
+/// Returns the substring from `byteOffset` to the end of a reused UTF-8 byte array,
+/// retreating off continuation bytes to avoid splitting a multi-byte scalar.
+public func stringSubstring(_ utf8: [UInt8], from byteOffset: Int) -> String {
+  guard byteOffset >= 0 && byteOffset < utf8.count else { return "" }
+  return utf8.withUnsafeBufferPointer { buffer in
+    decodeUTF8BufferRange(buffer, from: byteOffset, to: buffer.count, exact: false) ?? ""
   }
-  var safeEnd = end
-  while safeEnd > 0 && safeEnd < utf8.count && (utf8[safeEnd] & 0xC0) == 0x80 {
-    safeEnd -= 1
+}
+
+/// Returns the substring for `start..<end` from a reused UTF-8 byte array,
+/// retreating off continuation bytes to avoid splitting a multi-byte scalar.
+public func stringSubstring(_ utf8: [UInt8], from start: Int, to end: Int) -> String {
+  utf8.withUnsafeBufferPointer { buffer in
+    decodeUTF8BufferRange(buffer, from: start, to: end, exact: false) ?? ""
   }
-  guard safeStart <= safeEnd else { return "" }
-  return String(decoding: utf8[safeStart..<safeEnd], as: UTF8.self)
+}
+
+/// Returns the substring from `byteOffset` to the end of a borrowed UTF-8 byte buffer,
+/// retreating off continuation bytes to avoid splitting a multi-byte scalar.
+public func stringSubstring(_ utf8: UnsafeBufferPointer<UInt8>, from byteOffset: Int) -> String {
+  guard byteOffset >= 0 && byteOffset < utf8.count else { return "" }
+  return decodeUTF8BufferRange(utf8, from: byteOffset, to: utf8.count, exact: false) ?? ""
+}
+
+/// Returns the substring for `start..<end` from a borrowed UTF-8 byte buffer,
+/// retreating off continuation bytes to avoid splitting a multi-byte scalar.
+public func stringSubstring(
+  _ utf8: UnsafeBufferPointer<UInt8>,
+  from start: Int,
+  to end: Int
+) -> String {
+  decodeUTF8BufferRange(utf8, from: start, to: end, exact: false) ?? ""
 }
 
 /// Strict UTF-8 scalar-boundary substring from `byteOffset` to the end of `string`.
 /// Returns `nil` when `byteOffset` is out of bounds or falls inside a multi-byte UTF-8 scalar.
 public func stringSubstringExact(_ string: String, from byteOffset: Int) -> String? {
-  let utf8 = Array(string.utf8)
-  guard byteOffset >= 0 && byteOffset <= utf8.count else { return nil }
-  if byteOffset < utf8.count && (utf8[byteOffset] & 0xC0) == 0x80 {
-    return nil
-  }
-  return String(decoding: utf8[byteOffset...], as: UTF8.self)
+  let count = string.utf8.count
+  guard byteOffset >= 0 && byteOffset <= count else { return nil }
+  return decodeUTF8StringRange(string, from: byteOffset, to: count, exact: true)
 }
 
 /// Strict UTF-8 scalar-boundary substring for `start..<end`.
 /// Returns `nil` when either offset is out of bounds, `start > end`, or either offset
 /// falls inside a multi-byte UTF-8 scalar.
 public func stringSubstringExact(_ string: String, from start: Int, to end: Int) -> String? {
-  let utf8 = Array(string.utf8)
-  guard start >= 0 && end <= utf8.count && start <= end else { return nil }
-  if start < utf8.count && (utf8[start] & 0xC0) == 0x80 {
-    return nil
+  decodeUTF8StringRange(string, from: start, to: end, exact: true)
+}
+
+/// Strict UTF-8 scalar-boundary substring from `byteOffset` to the end of a reused UTF-8 byte array.
+/// Returns `nil` when `byteOffset` is out of bounds or falls inside a multi-byte UTF-8 scalar.
+public func stringSubstringExact(_ utf8: [UInt8], from byteOffset: Int) -> String? {
+  guard byteOffset >= 0 && byteOffset <= utf8.count else { return nil }
+  return utf8.withUnsafeBufferPointer { buffer in
+    decodeUTF8BufferRange(buffer, from: byteOffset, to: buffer.count, exact: true)
   }
-  if end < utf8.count && (utf8[end] & 0xC0) == 0x80 {
-    return nil
+}
+
+/// Strict UTF-8 scalar-boundary substring for `start..<end` from a reused UTF-8 byte array.
+/// Returns `nil` when either offset is out of bounds, `start > end`, or either offset
+/// falls inside a multi-byte UTF-8 scalar.
+public func stringSubstringExact(_ utf8: [UInt8], from start: Int, to end: Int) -> String? {
+  utf8.withUnsafeBufferPointer { buffer in
+    decodeUTF8BufferRange(buffer, from: start, to: end, exact: true)
   }
-  return String(decoding: utf8[start..<end], as: UTF8.self)
+}
+
+/// Strict UTF-8 scalar-boundary substring from `byteOffset` to the end of a borrowed UTF-8 byte buffer.
+/// Returns `nil` when `byteOffset` is out of bounds or falls inside a multi-byte UTF-8 scalar.
+public func stringSubstringExact(_ utf8: UnsafeBufferPointer<UInt8>, from byteOffset: Int) -> String? {
+  guard byteOffset >= 0 && byteOffset <= utf8.count else { return nil }
+  return decodeUTF8BufferRange(utf8, from: byteOffset, to: utf8.count, exact: true)
+}
+
+/// Strict UTF-8 scalar-boundary substring for `start..<end` from a borrowed UTF-8 byte buffer.
+/// Returns `nil` when either offset is out of bounds, `start > end`, or either offset
+/// falls inside a multi-byte UTF-8 scalar.
+public func stringSubstringExact(
+  _ utf8: UnsafeBufferPointer<UInt8>,
+  from start: Int,
+  to end: Int
+) -> String? {
+  decodeUTF8BufferRange(utf8, from: start, to: end, exact: true)
 }
 
 /// First at most `count` UTF-8 bytes of a string without splitting a multi-byte scalar.
 public func stringPrefix(_ string: String, _ count: Int) -> String {
   guard count > 0 else { return "" }
-  let utf8 = Array(string.utf8)
-  if count >= utf8.count { return string }
-  var end = count
-  // Back off past any UTF-8 continuation bytes (`10xxxxxx`) to a valid scalar start.
-  while end > 0 && (utf8[end] & 0xC0) == 0x80 {
-    end -= 1
-  }
-  return String(decoding: utf8[0..<end], as: UTF8.self)
+  let total = string.utf8.count
+  if count >= total { return string }
+  return decodeUTF8StringRange(string, from: 0, to: count, exact: false) ?? ""
 }
 
 @inline(__always)

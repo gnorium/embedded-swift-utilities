@@ -380,6 +380,85 @@ final class EmbeddedUtilitiesEncodingAndJSONTests: XCTestCase {
     XCTAssertEqual(stringSubstringExact(eAcute, from: 0, to: 2), "é")
     XCTAssertEqual(stringSubstringExact("aé", from: 0, to: 1), "a")
     XCTAssertEqual(stringSubstringExact("aé", from: 1, to: 3), "é")
+
+    // Verify large contiguous UTF-8 strings, bridged non-contiguous NSStrings (on Darwin),
+    // and reused byte buffers all match boundary-adjusting and exact-boundary semantics identically.
+    let largeMultiByte = "prefix-é-लंगर-😀-suffix-0123456789abcdef"
+    #if canImport(ObjectiveC)
+      let bridgedLarge = NSString(string: largeMultiByte) as String
+    #endif
+    let sharedBytes = Array(largeMultiByte.utf8)
+
+    sharedBytes.withUnsafeBufferPointer { buffer in
+      for offset in -1...(sharedBytes.count + 1) {
+        let fromString = stringSubstring(largeMultiByte, from: offset)
+        #if canImport(ObjectiveC)
+          XCTAssertEqual(stringSubstring(bridgedLarge, from: offset), fromString)
+        #endif
+        XCTAssertEqual(stringSubstring(sharedBytes, from: offset), fromString)
+        XCTAssertEqual(stringSubstring(buffer, from: offset), fromString)
+        XCTAssertFalse(fromString.contains("\u{FFFD}"))
+
+        let exactString = stringSubstringExact(largeMultiByte, from: offset)
+        #if canImport(ObjectiveC)
+          XCTAssertEqual(stringSubstringExact(bridgedLarge, from: offset), exactString)
+        #endif
+        XCTAssertEqual(stringSubstringExact(sharedBytes, from: offset), exactString)
+        XCTAssertEqual(stringSubstringExact(buffer, from: offset), exactString)
+
+        let prefixString = stringPrefix(largeMultiByte, offset)
+        #if canImport(ObjectiveC)
+          XCTAssertEqual(stringPrefix(bridgedLarge, offset), prefixString)
+        #endif
+        XCTAssertFalse(prefixString.contains("\u{FFFD}"))
+      }
+
+      let probeOffsets = [0, 6, 7, 8, 9, 10, 11, 12, 21, 22, 23, 24, 25, 26, sharedBytes.count]
+      for start in probeOffsets {
+        for end in probeOffsets {
+          let expected = stringSubstring(largeMultiByte, from: start, to: end)
+          #if canImport(ObjectiveC)
+            XCTAssertEqual(stringSubstring(bridgedLarge, from: start, to: end), expected)
+          #endif
+          XCTAssertEqual(stringSubstring(sharedBytes, from: start, to: end), expected)
+          XCTAssertEqual(stringSubstring(buffer, from: start, to: end), expected)
+          XCTAssertFalse(expected.contains("\u{FFFD}"))
+
+          let expectedExact = stringSubstringExact(largeMultiByte, from: start, to: end)
+          #if canImport(ObjectiveC)
+            XCTAssertEqual(stringSubstringExact(bridgedLarge, from: start, to: end), expectedExact)
+          #endif
+          XCTAssertEqual(stringSubstringExact(sharedBytes, from: start, to: end), expectedExact)
+          XCTAssertEqual(stringSubstringExact(buffer, from: start, to: end), expectedExact)
+        }
+      }
+    }
+  }
+
+  func testShortSubstringsFromLargeStringAvoidFullSourceCopying() {
+    let chunk = "0123456789abcdef"  // 16 bytes
+    let oneMiB = String(repeating: chunk, count: 65_536)  // 1,048,576 bytes
+    let reusedBytes = Array(oneMiB.utf8)
+    let tailOffset = oneMiB.utf8.count - 16
+    let clock = ContinuousClock()
+
+    let elapsed = clock.measure {
+      reusedBytes.withUnsafeBufferPointer { buffer in
+        for step in 0..<1_000 {
+          let offset = (step * 1_024) % tailOffset
+          XCTAssertEqual(stringSubstring(oneMiB, from: offset, to: offset + 16), chunk)
+          XCTAssertEqual(stringSubstringExact(oneMiB, from: offset, to: offset + 16), chunk)
+          XCTAssertEqual(stringSubstring(oneMiB, from: tailOffset), chunk)
+          XCTAssertEqual(stringSubstringExact(oneMiB, from: tailOffset), chunk)
+          XCTAssertEqual(stringPrefix(oneMiB, 16), chunk)
+          XCTAssertEqual(stringSubstring(reusedBytes, from: offset, to: offset + 16), chunk)
+          XCTAssertEqual(stringSubstringExact(reusedBytes, from: offset, to: offset + 16), chunk)
+          XCTAssertEqual(stringSubstring(buffer, from: offset, to: offset + 16), chunk)
+          XCTAssertEqual(stringSubstringExact(buffer, from: offset, to: offset + 16), chunk)
+        }
+      }
+    }
+    XCTAssertLessThan(elapsed, .milliseconds(500))
   }
 
   // MARK: - Unicode Classification (ASCII + Plane 3 CJK Extensions)
