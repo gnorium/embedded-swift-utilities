@@ -76,6 +76,32 @@ final class ScriptSafeRawJSLexicalTests: XCTestCase {
     )
   }
 
+  func testCRLFLineContinuationKeepsStringAndTemplateLexicalContext() {
+    let doubleQuoted = "const a = \"line1\\\r\n</script>\"; const b = \"<!--\";"
+    XCTAssertEqual(
+      scriptSafeRawJS(doubleQuoted),
+      "const a = \"line1\\\r\n<\\/script>\"; const b = \"<\\!--\";"
+    )
+
+    let singleQuoted = "const a = 'line1\\\r\n<!--'; const b = '</script>';"
+    XCTAssertEqual(
+      scriptSafeRawJS(singleQuoted),
+      "const a = 'line1\\\r\n<\\!--'; const b = '<\\/script>';"
+    )
+
+    let template = "const t = `line1\\\r\n</script>`; const s = \"<!--\";"
+    XCTAssertEqual(
+      scriptSafeRawJS(template),
+      "const t = `line1\\\r\n<\\/script>`; const s = \"<\\!--\";"
+    )
+
+    // An escaped backslash before CRLF is NOT a line continuation; CR terminates the malformed string.
+    let escapedBackslashThenCRLF = "const a = \"unclosed\\\\\r\nconst ok = 0</script/.test(\"x\");"
+    let safe = scriptSafeRawJS(escapedBackslashThenCRLF)
+    XCTAssertEqual(safe, "const a = \"unclosed\\\\\r\nconst ok = 0< /script/.test(\"x\");")
+    XCTAssertFalse(safe.lowercased().contains("</script"))
+  }
+
   func testUnicodeWhitespaceAndLineTerminatorsTerminateKeywordsBeforeRegexLiterals() {
     let unicodeSpaces: [String] = [
       "\u{00A0}",  // NO-BREAK SPACE

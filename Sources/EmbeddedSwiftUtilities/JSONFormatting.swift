@@ -430,7 +430,13 @@ public func scriptSafeRawJS(_ js: String) -> String {
       }
       if b == 0x5C {  // '\'
         if i + 1 < bytes.count {
-          if bytes[i + 1] == 0x3C
+          if bytes[i + 1] == 0x0D && i + 2 < bytes.count && bytes[i + 2] == 0x0A {
+            // ES5+ CRLF LineContinuation (`\\\r\n`) consumes both CR and LF inside the string.
+            result.append(b)
+            result.append(0x0D)
+            result.append(0x0A)
+            i += 3
+          } else if bytes[i + 1] == 0x3C
             && (matchesClosingScriptTag(bytes, at: i + 1)
               || matchesHTMLCommentOpen(bytes, at: i + 1))
           {
@@ -470,7 +476,12 @@ public func scriptSafeRawJS(_ js: String) -> String {
     case .templateText:
       if b == 0x5C {  // '\'
         if i + 1 < bytes.count {
-          if bytes[i + 1] == 0x3C
+          if bytes[i + 1] == 0x0D && i + 2 < bytes.count && bytes[i + 2] == 0x0A {
+            result.append(b)
+            result.append(0x0D)
+            result.append(0x0A)
+            i += 3
+          } else if bytes[i + 1] == 0x3C
             && (matchesClosingScriptTag(bytes, at: i + 1)
               || matchesHTMLCommentOpen(bytes, at: i + 1))
           {
