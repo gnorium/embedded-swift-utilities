@@ -56,9 +56,12 @@ final class ScriptSafeRawJSLexicalTests: XCTestCase {
 
     // Regex literals (including `/u` mode and character classes) use `\x3c` so every mode stays valid.
     XCTAssertEqual(
-      scriptSafeRawJS("const r1 = /[</script]/u; const r2 = /<!--/u;"),
-      #"const r1 = /[\x3c/script]/u; const r2 = /\x3c!--/u;"#
+      scriptSafeRawJS("const r1 = /[</script>]/u; const r2 = /<!--/u;"),
+      #"const r1 = /[\x3c/script>]/u; const r2 = /\x3c!--/u;"#
     )
+    // Non-delimited `</script` prefixes (e.g. `</script]` or `</scripture>`) do not close HTML `<script>` tags.
+    let nonEndTag = #"const r = /[</script]/u; const s = String.raw`</scripture>`;"#
+    XCTAssertEqual(scriptSafeRawJS(nonEndTag), nonEndTag)
 
     // Division before string literal must not enter regex state and miss string escaping.
     let divThenString = #"const q = a / b; const s = "</script>";"#

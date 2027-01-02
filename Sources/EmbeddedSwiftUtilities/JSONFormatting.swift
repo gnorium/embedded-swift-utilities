@@ -144,6 +144,17 @@ private func scriptSafeLowerASCII(_ byte: UInt8) -> UInt8 {
 }
 
 @inline(__always)
+private func isScriptEndTagDelimiter(_ byte: UInt8) -> Bool {
+  byte == 0x09  // TAB
+    || byte == 0x0A  // LF
+    || byte == 0x0C  // FF
+    || byte == 0x0D  // CR (normalized to LF during HTML input preprocessing)
+    || byte == 0x20  // SPACE
+    || byte == 0x2F  // '/'
+    || byte == 0x3E  // '>'
+}
+
+@inline(__always)
 private func matchesClosingScriptTag(_ bytes: [UInt8], at i: Int) -> Bool {
   i + 7 < bytes.count
     && bytes[i] == 0x3C
@@ -154,6 +165,7 @@ private func matchesClosingScriptTag(_ bytes: [UInt8], at i: Int) -> Bool {
     && scriptSafeLowerASCII(bytes[i + 5]) == 0x69  // i
     && scriptSafeLowerASCII(bytes[i + 6]) == 0x70  // p
     && scriptSafeLowerASCII(bytes[i + 7]) == 0x74  // t
+    && (i + 8 == bytes.count || isScriptEndTagDelimiter(bytes[i + 8]))
 }
 
 @inline(__always)
